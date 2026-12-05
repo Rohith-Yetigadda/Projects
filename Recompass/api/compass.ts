@@ -30,32 +30,69 @@ function getApiKey(): string {
   return "";
 }
 
-let cachedWorkingModel: string | null = "gemini-3.5-flash-lite";
+let cachedFastModel: string | null = "gemini-3.5-flash-lite";
+let cachedQualityModel: string | null = "gemini-3.5-flash";
 
-// Primary ultra-fast 600ms model first, followed by resilient fallbacks
-const DEFAULT_FALLBACK_CHAIN = [
+// Fast sub-second chain for structured JSON lookups
+const FAST_JSON_CHAIN = [
   "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
   "gemini-flash-lite-latest",
   "gemini-flash-latest",
 ];
 
+// High-reasoning / multimodal vision chain for OCR, plates, recipes & chat
+const QUALITY_MODEL_CHAIN = [
+  "gemini-3.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-flash-latest",
+  "gemini-flash-lite-latest",
+];
+
 // In-memory backend cache for sub-millisecond repeated calculations
 const MACRO_ESTIMATE_CACHE = new Map<string, any>();
 const PORTION_CLASSIFY_CACHE = new Map<string, any>();
 
-async function generateWithFallback(genAI: GoogleGenerativeAI, contents: any[], isJson = false) {
-  const config = isJson ? { responseMimeType: "application/json" } : {};
-  const candidates = cachedWorkingModel 
-    ? [cachedWorkingModel, ...DEFAULT_FALLBACK_CHAIN.filter(m => m !== cachedWorkingModel)]
-    : DEFAULT_FALLBACK_CHAIN;
+function formatDietaryInstruction(diet?: string): string {
+  switch ((diet || "").toLowerCase()) {
+    case "veg":
+    case "vegetarian":
+      return "Vegetarian (STRICT: NO meat, chicken, fish, seafood, or eggs — dairy/paneer/plant proteins only)";
+    case "eggetarian":
+      return "Eggetarian (Vegetarian + eggs allowed; STRICT: NO meat, chicken, fish, or seafood)";
+    case "vegan":
+      return "Vegan (STRICT: 100% plant-based — NO meat, fish, eggs, milk, paneer, curd, ghee, butter, honey, or whey)";
+    case "non_veg":
+    case "non-veg":
+      return "Non-Vegetarian (all proteins including chicken, eggs, fish, paneer, and pulses allowed)";
+    default:
+      return "Standard mixed / flexible diet";
+  }
+}
+
+async function generateWithFallback(
+  genAI: GoogleGenerativeAI,
+  contents: any[],
+  isJson = false,
+  tier: "fast" | "quality" = "fast"
+) {
+  const genConfig = isJson ? { responseMimeType: "application/json" } : {};
+  const chain = tier === "quality" ? QUALITY_MODEL_CHAIN : FAST_JSON_CHAIN;
+  const cached = tier === "quality" ? cachedQualityModel : cachedFastModel;
+  const candidates = cached
+    ? [cached, ...chain.filter(m => m !== cached)]
+    : chain;
 
   let lastErr: any = null;
   for (const m of candidates) {
     try {
-      const model = genAI.getGenerativeModel({ model: m, generationConfig: config });
+      const model = genAI.getGenerativeModel({ model: m, generationConfig: genConfig });
       const result = await model.generateContent({ contents });
-      cachedWorkingModel = m; // Remember working model for instant 0ms subsequent calls
+      if (tier === "quality") {
+        cachedQualityModel = m;
+      } else {
+        cachedFastModel = m;
+      }
       return result;
     } catch (err: any) {
       lastErr = err;
@@ -184,9 +221,10 @@ OUTPUT STRICTLY AS JSON (no markdown formatting, no commentary):
         const prompt = `Estimate accurate, realistic nutritional macronutrients for: "${payload.foodName}".
 
 CRITICAL SCALING RULES:
-1. "name": Return a clean, concise, UPPERCASE food title without raw sentence fragments or parentheticals (e.g. "DAL MAKHANI", "HOT MILK", "CHICKEN BIRYANI", "BANANA", "BOILED EGGS").
-2. QUANTITY & PORTION SCALING MUST BE PROPORTIONATE:
-   - Carefully read the requested portion size and scale macros accordingly!
+1. "name": Return a clean, concise, UPPERCASE food title without raw sentence fragments or parentheticals (e.g. "DAL MAKHANI", "HOT MILK", "CHICKEN BIRYANI", "BANANA", "BOILED EGGS", or for combined phrases like "2 eggs and 1 bread" -> "2 EGGS & 1 BREAD").
+2. QUANTITY, MULTI-ITEM & PORTION SCALING MUST BE PROPORTIONATE:
+   - Carefully read the requested portion size (OR multiple combined items like "2 eggs and 1 bread" or "2 rotis with dal") and sum all macros accurately!
+   - Example "2 eggs and 1 bread": ~220 kcal, ~15g protein, ~14g carbs, ~11g fat.
    - Example "1 small ladle dal makhani": ~110 kcal, ~3.5g protein, ~11g carbs, ~6g fat.
    - Example "1 ladle (~150ml) dal makhani": ~190 kcal, ~6.5g protein, ~19g carbs, ~10g fat.
    - Example "2 ladles dal makhani": ~380 kcal, ~13g protein, ~38g carbs, ~20g fat.
@@ -332,29 +370,32 @@ OUTPUT STRICTLY AS A JSON OBJECT where keys are the clean food names:
       }
 
       case "get_daily_guidance": {
+        const dietRule = formatDietaryInstruction(payload.diet);
         const prompt = `You are Compass, an elite tactical nutrition AI for a student.
 Provide high-impact, 1-2 sentence tactical meal advice for their upcoming meal.
 
 CONTEXT:
 - Current Meal Slot: ${payload.currentMeal || "lunch"}
+- Dietary Restriction (MANDATORY): ${dietRule}
 - Mess Serving Today: ${JSON.stringify(payload.menuItems || [])}
 - Remaining Budget Today: ${JSON.stringify(payload.remaining || { calories: 500, protein: 30, carbs: 60, fats: 15 })}
 - Fitness Goal: ${payload.goal || "maintain"}
 - Available in Pantry: ${JSON.stringify(payload.pantryItems || [])}
 
 RULES:
-1. Keep the advice to 1 or 2 clear, punchy, actionable sentences.
-2. Recommend specific items from today's mess menu or pantry that optimize their remaining protein without blowing their calorie limit.
-3. No fluffy disclaimers. Speak like a smart, friendly, high-performance fitness coach.
-4. "suggestedCombo": Up to 2-3 specific meal items to log directly.
+1. STRICT DIETARY COMPLIANCE: Never recommend any food in "advice" or "suggestedCombo" that violates "${dietRule}" (even if present on mess menu).
+2. Keep the advice to 1 or 2 clear, punchy, actionable sentences.
+3. Recommend specific items from today's mess menu or pantry that optimize their remaining protein without blowing their calorie limit.
+4. No fluffy disclaimers. Speak like a smart, friendly, high-performance fitness coach.
+5. "suggestedCombo": Up to 2-3 specific compliant meal items to log directly.
 
 OUTPUT STRICTLY AS JSON:
 {
   "headline": "High-protein Lunch Strategy",
-  "advice": "Mess has Chicken Curry and Dal Tadka. Take 2 ladles of Chicken Curry with 1 chapati to lock in 42g protein within your remaining 650 kcal budget.",
+  "advice": "Mess has Paneer Bhurji and Dal Tadka. Take 1 serving of Paneer Bhurji with 2 chapatis to lock in 30g protein within your remaining budget.",
   "suggestedCombo": [
-    { "name": "Chicken Curry", "quantity": "2 ladles", "calories": 320, "protein": 36, "carbs": 8, "fats": 16 },
-    { "name": "Chapati", "quantity": "1 piece", "calories": 100, "protein": 3, "carbs": 18, "fats": 1 }
+    { "name": "Paneer Bhurji", "quantity": "1 serving", "calories": 260, "protein": 18, "carbs": 8, "fats": 18 },
+    { "name": "Chapati", "quantity": "2 pieces", "calories": 200, "protein": 6, "carbs": 36, "fats": 2 }
   ]
 }`;
         contents = [{ role: "user", parts: [{ text: prompt }] }];
@@ -377,11 +418,13 @@ OUTPUT STRICTLY AS JSON:
           ? payload.pantryItems
           : (Array.isArray(payload.ingredients) ? payload.ingredients.map((name: string) => ({ name, unit: "pcs", quantity: 1 })) : []);
 
+        const dietRule = formatDietaryInstruction(payload.diet);
         const prompt = `You are an elite hostel culinary chef creating customized recipes for university students.
 
 CONTEXT:
 - Student's Pantry Inventory (Names, Quantities & Units):
 ${JSON.stringify(pantryItemsList)}
+- Dietary Restriction (STRICT ZERO VIOLATION): ${dietRule}
 - Fitness Goal: ${payload.goal || "healthy nutrition"}.
 - Available Cooking Gear: ${methodsStr}.
 - Student Cooking Skill: "${skill.toUpperCase()}" (${skillDesc}).
@@ -492,11 +535,12 @@ CRITICAL INSTRUCTIONS:
       }
 
       case "parse_and_classify_food": {
+        const inferStock = Boolean(payload.inferRealisticStock);
         const prompt = `You are an expert grocery and nutrition database classifier.
 Analyze this food, ingredient, or pantry item input: "${payload.input}".
 
 AVAILABLE CATEGORIES (Pick EXACTLY one):
-- "Protein" (chicken, fish, eggs, egg whites, paneer, tofu, soya chunks, meat, tuna)
+- "Protein" (chicken, fish, eggs, egg whites, paneer, tofu, soya chunks, meat, tuna, butter chicken, chicken dishes)
 - "Dairy" (milk, curd, dahi, yogurt, butter, ghee, cheese, paneer)
 - "Produce" (bananas, apples, spinach, veggies, fruits, onions, tomatoes, potatoes, lemon)
 - "Grains" (rice, oats, muesli, wheat, atta, bread, roti, chapati, dal, lentils, pasta, noodles)
@@ -508,13 +552,47 @@ AVAILABLE CATEGORIES (Pick EXACTLY one):
 - "Other" (consumables not fitting above)
 
 RULES:
-1. "name": Clean, Title Case food title (e.g. "Chilli Powder", "Eggs", "Rolled Oats", "Peanut Butter").
-2. "category": Must match one of the exact categories above.
-3. "quantity": Numeric quantity from input, or fallback to ${payload.fallbackQty || 1}.
-4. "unit": Best fitting unit ("g", "kg", "ml", "pcs", "slices", "packs", "scoops", "tbsp", "tsp"). NEVER use "jar" or "bottle", use "g" or "ml".
+1. "name": Clean, Title Case food title (e.g. "Chilli Powder", "Eggs", "Rolled Oats", "Peanut Butter", "Butter Chicken").
+2. "category": Must match one of the exact categories above. (Composite protein dishes like "Butter Chicken" -> "Protein").
+3. "quantity": ${inferStock
+  ? `If a number is written in "${payload.input}", extract it. If NO quantity is specified, infer a realistic single grocery pack/stock amount (e.g. Oats -> 500, Eggs -> 6, Milk -> 500, Bread -> 1, Peanut Butter -> 350, Paneer -> 200, Banana -> 6, Spices -> 100, Oil -> 500). NEVER lazily return 1 for bulk dry goods like oats/rice/milk/spices!`
+  : `Numeric quantity from input, or fallback to ${payload.fallbackQty || 1}.`}
+4. "unit": Best fitting unit from ONLY ["pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp"]. NEVER use "jar", "bottle", or "L".
 
 OUTPUT STRICTLY AS JSON:
-{"name":"Rolled Oats","category":"Grains","quantity":${payload.fallbackQty || 1},"unit":"g"}`;
+{"name":"Rolled Oats","category":"Grains","quantity":${inferStock ? 500 : (payload.fallbackQty || 1)},"unit":"g"}`;
+        contents = [{ role: "user", parts: [{ text: prompt }] }];
+        break;
+      }
+
+      case "batch_classify_grocery_pantry": {
+        const items: string[] = Array.isArray(payload.items) ? payload.items : [];
+        const prompt = `You are an expert grocery-to-pantry inventory classifier for a student's kitchen.
+Convert these grocery list entries into realistic pantry stock items with category, clean name, quantity, and unit.
+
+GROCERY ENTRIES: ${JSON.stringify(items)}
+
+AVAILABLE CATEGORIES: "Protein", "Dairy", "Produce", "Grains", "Spreads", "Snacks", "Supplements", "Spices", "Oils", "Other".
+ALLOWED UNITS ONLY: "pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp".
+
+RULES:
+1. If an entry contains a quantity (e.g. "1kg oats", "12 eggs", "500ml milk"), extract it accurately.
+2. If an entry has NO quantity (e.g. "Oats", "Eggs", "Milk", "Peanut Butter", "Paneer", "Bread"), infer a realistic standard retail pack quantity + unit:
+   - Oats / Dal / Rice / Pasta -> 500 g (or 1 kg)
+   - Eggs -> 6 pcs
+   - Milk / Buttermilk / Oil -> 500 ml
+   - Bread -> 1 packs
+   - Paneer / Tofu -> 200 g
+   - Peanut Butter / Jam -> 350 g
+   - Bananas / Apples -> 6 pcs or 4 pcs
+   - Whey Protein -> 30 scoops (or 1000 g)
+   - Spices -> 100 g
+3. Return a JSON object mapping EVERY input string identically to { "name", "category", "quantity", "unit" }.
+
+OUTPUT STRICTLY AS JSON:
+{
+  "Oats": { "name": "Oats", "category": "Grains", "quantity": 500, "unit": "g" }
+}`;
         contents = [{ role: "user", parts: [{ text: prompt }] }];
         break;
       }
@@ -524,7 +602,9 @@ OUTPUT STRICTLY AS JSON:
     }
 
     const isJsonAction = action !== "chat";
-    const result = await generateWithFallback(genAI, contents, isJsonAction);
+    const qualityActions = new Set(["chat", "extract_menu", "analyze_plate", "generate_recipes"]);
+    const tier = qualityActions.has(action) ? "quality" : "fast";
+    const result = await generateWithFallback(genAI, contents, isJsonAction, tier);
     let responseText = result.response.text();
     
     if (action === "chat") {

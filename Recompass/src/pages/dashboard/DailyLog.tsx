@@ -3,9 +3,9 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/firebase/config";
 import { doc, getDoc, setDoc, collection, query, orderBy, limit, getDocs } from "firebase/firestore";
-import { Coffee, Sun, Moon, Plus, Trash2, Loader2, Sparkles, Camera, X, Check, Pencil, AlertCircle, Bookmark, UtensilsCrossed } from "lucide-react";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
-import { getLocalDateStr } from "@/lib/dateUtils";
+import { Coffee, Sun, Moon, Plus, Trash2, Loader2, Sparkles, Camera, X, Check, Pencil, AlertCircle, Bookmark, UtensilsCrossed, ChevronLeft, ChevronRight, ChevronDown, Calendar } from "lucide-react";
+import { getCachedData, setCachedData, clearCachedData } from "@/lib/dataCache";
+import { getLocalDateStr, parseLocalDateStr, isValidDateStr, shiftLocalDateStr, formatRelativeDateLabel, getCurrentUpcomingMeal } from "@/lib/dateUtils";
 import {
   AppleActivityRing,
   APPLE_FITNESS_MACRO_PALETTES,
@@ -99,16 +99,21 @@ export function parseQuantityMultiplier(quantity: string, foodName = ""): number
   if (/small\s+(?:ladle|paddle|cup|portion|piece)/i.test(mainText)) return 0.65;
   if (/large\s+(?:ladle|paddle|glass|mug|portion|piece)|big\b/i.test(mainText)) return 1.5;
 
-  // 3. Special unit conversions
-  if (/1\s*tsp\b/i.test(mainText)) return 0.33;
-  if (/1\s*tbsp\b/i.test(mainText)) return 1.0;
-  if (/2\s*tbsp\b/i.test(mainText)) return 2.0;
+  // 3. Special unit conversions (including multi-unit counts like "2 mugs", "2 plates")
+  const mulMatch = mainText.match(/^(\d+(?:\.\d+)?)\s*(?:(big\s*mug)s?|(mug)s?|(plate)s?|(cup)s?|(tbsp)|(tsp))\b/i);
+  if (mulMatch) {
+    const qtyNum = parseFloat(mulMatch[1]);
+    if (!isNaN(qtyNum) && qtyNum > 0) {
+      if (mulMatch[2]) return qtyNum * 2.0;    // big mug (300ml vs 150ml)
+      if (mulMatch[3]) return qtyNum * 1.67;   // mug (250ml vs 150ml)
+      if (mulMatch[4]) return qtyNum * 1.67;   // thali plate (~250g vs 150g)
+      if (mulMatch[5]) return qtyNum * 1.0;    // cup (150ml)
+      if (mulMatch[6]) return qtyNum * 1.0;    // tbsp
+      if (mulMatch[7]) return qtyNum * 0.33;   // tsp
+    }
+  }
   if (/half\s*cup\b/i.test(mainText)) return 0.5;
   if (/half\s*mug\b/i.test(mainText)) return 0.83;
-  if (/1\s*cup\b/i.test(mainText)) return 1.0;   // Standard cup (150ml)
-  if (/1\s*mug\b/i.test(mainText)) return 1.67;  // Mug (250ml vs 150ml ~ 1.67)
-  if (/1\s*big\s*mug\b/i.test(mainText)) return 2.0; // Big mug (300ml vs 150ml = 2.0)
-  if (/1\s*plate\b/i.test(mainText)) return 1.67; // Mess thali plate portion (~250g) vs 150g serving
 
   // 4. Numeric count of primary mess units (ladles, paddles, glasses, cups, mugs, pieces, servings, plates, slices, scoops)
   const countMatch = mainText.match(/^(\d+(?:\.\d+)?)\s*(?:nos?|pcs?|pieces?|ladles?|paddles?|glasses?|cups?|mugs?|slices?|scoops?|rotis?|chapatis?|eggs?|servings?|plates?)?\b/);
@@ -216,7 +221,19 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     };
   }
 
-  // 3. CURD / DAHI / RAITA (Strictly ladle in mess)
+  // 3. RICE ITEMS (Check before curd/eggs so "Curd Rice" and "Egg Fried Rice" stay rice paddles!)
+  const isRice = /\b(rice|pulao|pulav|biryani|khichdi|fried rice|jeera rice|curd rice)\b/.test(lower);
+  if (isRice) {
+    return {
+      cleanName: clean,
+      category: "paddle",
+      defaultQuantity: "1 paddle (~150g)",
+      presets: ["1 paddle (~150g)", "2 paddles (~300g)", "3 paddles (~450g)", "half paddle (~75g)"],
+      estimatedMacros: { calories: 200, protein: 4, carbs: 44, fats: 1 },
+    };
+  }
+
+  // 4. CURD / DAHI / RAITA (Strictly ladle in mess)
   if (/\b(curd|dahi|raita|boondi raita|cucumber raita|yogurt)\b/.test(lower)) {
     return {
       cleanName: clean,
@@ -227,7 +244,7 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     };
   }
 
-  // 4. DISCRETE BREADS / EGGS / SNACKS / SWEETS (Counted strictly in pieces)
+  // 5. DISCRETE BREADS / EGGS / SNACKS / SWEETS (Counted strictly in pieces)
   if (/\b(roti|rotis|chapati|chapatis|phulka|phulkas|paratha|parathas|naan|naans|puri|puris|poori|pooris|bhatura|bhature|kulcha|kulchas|idli|idlis|dosa|dosas|uttapam|vada|vadas|egg|eggs|boiled egg|boiled eggs|omelette|omlet|bread|toast|banana|bananas|apple|apples|orange|oranges|samosa|samosas|cutlet|cutlets|kachori|patties|puff|puffs|roll|rolls|sandwich|sandwiches|biscuit|biscuits|cookie|cookies|gulab jamun|rasgulla|laddu|ladoo|jalebi|barfi|sweet|sweets)\b/.test(lower)) {
     const isMultiDefault = /\b(roti|rotis|chapati|chapatis|phulka|phulkas|puri|puris|poori|pooris|idli|idlis|bread|toast)\b/.test(lower);
     return {
@@ -239,7 +256,7 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     };
   }
 
-  // 5. SLICEABLE FRUITS / FOODS (Counted in slices)
+  // 6. SLICEABLE FRUITS / FOODS (Counted in slices)
   if (/\b(watermelon|papaya|pineapple|melon|muskmelon|pizza)\b/.test(lower)) {
     return {
       cleanName: clean,
@@ -250,7 +267,7 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     };
   }
 
-  // 6. CONDIMENTS / SPREADS / BUTTER (Counted in tbsp/tsp)
+  // 7. CONDIMENTS / SPREADS / BUTTER (Counted in tbsp/tsp)
   if (/\b(butter|ghee|jam|pickle|achar|chutney|peanut butter|honey|sugar|sauce|mayo|mayonnaise)\b/.test(lower)) {
     return {
       cleanName: clean,
@@ -261,7 +278,7 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     };
   }
 
-  // 7. POWDERS / PROTEIN (Counted in scoops)
+  // 8. POWDERS / PROTEIN (Counted in scoops)
   if (/\b(whey|protein powder|scoop|creatine)\b/.test(lower)) {
     return {
       cleanName: clean,
@@ -269,18 +286,6 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
       defaultQuantity: "1 scoop (~30g)",
       presets: ["1 scoop (~30g)", "half scoop (~15g)", "2 scoops (~60g)"],
       estimatedMacros: { calories: 120, protein: 24, carbs: 2, fats: 1.5 },
-    };
-  }
-
-  // 8. RICE ITEMS (Strictly paddle with grams in mess hall!)
-  const isRice = /\b(rice|pulao|pulav|biryani|khichdi|fried rice|jeera rice|curd rice)\b/.test(lower);
-  if (isRice) {
-    return {
-      cleanName: clean,
-      category: "paddle",
-      defaultQuantity: "1 paddle (~150g)",
-      presets: ["1 paddle (~150g)", "2 paddles (~300g)", "3 paddles (~450g)", "half paddle (~75g)"],
-      estimatedMacros: { calories: 200, protein: 4, carbs: 44, fats: 1 },
     };
   }
 
@@ -312,6 +317,12 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
 export function parseCustomFoodInput(input: string): { foodName: string; quantity: string } {
   const trimmed = input.trim();
   if (!trimmed) return { foodName: "", quantity: "" };
+
+  // Compound/multi-item descriptions like "2 eggs and 1 bread" or "2 rotis with dal"
+  // should pass intact to Gemini so nothing gets stripped into "and 1 bread".
+  if (/\b(and|with|plus|from)\b|[&+,]/i.test(trimmed)) {
+    return { foodName: trimmed, quantity: "" };
+  }
 
   const match = trimmed.match(/^((?:\d+(?:\.\d+)?|half|quarter|one|two|three|four|five)\s*(?:nos?|pcs?|pieces?|ladles?|paddles?|glasses?|cups?|mugs?|servings?|plates?|slices?|scoops?|tbsp|tsp|ml|l|ltr|g|gm|gms|grams?|kg|rotis?|chapatis?|eggs?|packets?|boxes?))\s+(?:of\s+)?(.+)$/i);
   if (match) {
@@ -673,7 +684,7 @@ function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; o
           setProfile(p);
           setIsLoadingProfile(false);
           const def = p.defaultQuantity || p.presets[0] || "1 serving";
-          setSelected(prev => (presets.includes(prev) ? prev : def));
+          setSelected(prev => ((p.presets || []).includes(prev) ? prev : def));
         })
         .catch(() => {
           if (isCurrent) setIsLoadingProfile(false);
@@ -933,8 +944,8 @@ function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm:
                 </div>
               ) : (
                 <div className="flex-1 min-w-0 cursor-pointer" onClick={() => toggle(i)}>
-                  <p className="text-xs font-bold text-white truncate">{item.name}</p>
-                  <p className="text-[11px] text-white/40 font-sans truncate mt-0.5">
+                  <p className="text-xs font-bold text-white break-words leading-snug">{item.name}</p>
+                  <p className="text-[11px] text-white/40 font-sans mt-0.5 leading-snug">
                     {item.quantity ? `${item.quantity.length > 25 ? "1 serving" : item.quantity} · ` : ""}{item.calories} kcal · P {item.protein}g · C {item.carbs}g · F {item.fats}g
                   </p>
                 </div>
@@ -1281,9 +1292,9 @@ function StapleMealModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md" onClick={onClose}>
-      <div
-        className="w-full max-w-md bg-[#121418] border border-white/[0.08] rounded-3xl p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto"
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md" onClick={onClose}>
+      <div 
+        className="w-full max-w-md bg-[#121418] border border-white/[0.08] rounded-3xl p-4 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto overflow-x-hidden"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -1412,7 +1423,7 @@ function StapleMealModal({
               </label>
               <span className="text-[10px] text-white/30">Manual override available</span>
             </div>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div className="bg-white/[0.02] border border-white/[0.06] rounded-2xl p-2.5 text-center">
                 <label className="text-[9px] font-semibold uppercase text-white/40 block mb-0.5">Calories</label>
                 <input
@@ -1462,12 +1473,12 @@ function StapleMealModal({
         </div>
 
         {/* Footer */}
-        <div className="flex gap-2.5 pt-2">
+        <div className="flex flex-wrap gap-2 pt-2">
           {staple && onDelete && (
             <button
               type="button"
               onClick={() => onDelete(staple.id)}
-              className="px-4 py-2.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-colors"
+              className="px-4 py-2.5 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-500/20 text-xs font-semibold transition-colors shrink-0"
             >
               Delete
             </button>
@@ -1475,7 +1486,7 @@ function StapleMealModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/70 hover:text-white text-xs font-semibold transition-all"
+            className="flex-1 min-w-[90px] py-2.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/70 hover:text-white text-xs font-semibold transition-all"
           >
             Cancel
           </button>
@@ -1483,7 +1494,7 @@ function StapleMealModal({
             type="button"
             onClick={handleSave}
             disabled={!name.trim()}
-            className="flex-1 py-2.5 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider disabled:opacity-40 hover:bg-white/90 active:scale-[0.99] transition-all shadow-sm"
+            className="flex-1 min-w-[120px] py-2.5 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider disabled:opacity-40 hover:bg-white/90 active:scale-[0.99] transition-all shadow-sm"
           >
             {staple ? "Update Staple" : "Save Staple"}
           </button>
@@ -1518,37 +1529,39 @@ function StaplesManagerModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
+    <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200" onClick={onClose}>
       <div 
-        className="bg-[#121418] border border-white/[0.08] rounded-3xl max-w-xl w-full p-6 space-y-4 max-h-[85vh] flex flex-col shadow-2xl animate-in zoom-in-95 duration-200"
+        className="bg-[#121418] border border-white/[0.08] rounded-3xl max-w-xl w-full p-4 sm:p-6 space-y-3 sm:space-y-4 max-h-[88vh] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 shrink-0">
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/10 border border-amber-400/20 text-[10px] font-bold tracking-wider uppercase text-amber-400 mb-1.5">
-              <Bookmark className="w-3 h-3 text-amber-400 fill-amber-400/20" />
+        <div className="flex items-start justify-between gap-2.5 shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/10 border border-amber-400/20 text-[9px] sm:text-[10px] font-bold tracking-wider uppercase text-amber-400 mb-1">
+              <Bookmark className="w-3 h-3 text-amber-400 fill-amber-400/20 shrink-0" />
               <span>Permanent Custom Foods</span>
             </div>
-            <h2 className="text-xl font-bold text-white tracking-tight">
+            <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
               My Daily Staples
             </h2>
-            <p className="text-xs text-white/40 mt-0.5">
-              Saved permanently across weekly menus &bull; 1-tap log to any meal
+            <p className="text-[11px] sm:text-xs text-white/40 mt-0.5 leading-snug">
+              Saved across weekly menus &bull; 1-tap log to any meal
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               onClick={onAddStaple}
-              className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider hover:bg-white/90 active:scale-[0.98] transition-all flex items-center gap-1.5 shadow-sm"
+              className="px-2.5 sm:px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] sm:text-xs font-bold uppercase tracking-wider hover:bg-white/90 active:scale-[0.98] transition-all flex items-center gap-1 shadow-sm whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Food</span>
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Add</span>
+              <span className="hidden sm:inline">Add Food</span>
             </button>
             <button
               onClick={onClose}
-              className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors"
+              aria-label="Close staples"
+              className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1556,14 +1569,14 @@ function StaplesManagerModal({
         </div>
 
         {/* List of staples */}
-        <div className="flex-1 overflow-y-auto space-y-3 pr-1 -mr-1">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-2.5 pr-0.5">
           {loading && staples.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 gap-3 text-white/40">
               <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
               <p className="text-xs">Loading custom staples...</p>
             </div>
           ) : staples.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-white/[0.08] p-8 text-center space-y-3">
+            <div className="rounded-2xl border border-dashed border-white/[0.08] p-6 sm:p-8 text-center space-y-3">
               <p className="text-sm font-medium text-white/60">No daily staples saved yet.</p>
               <p className="text-xs text-white/35 max-w-sm mx-auto leading-relaxed">
                 Add your daily protein shakes, custom oats, or recurring snacks once. They stay saved forever, even when you upload a new mess menu.
@@ -1579,65 +1592,71 @@ function StaplesManagerModal({
             staples.map(staple => (
               <div
                 key={staple.id}
-                className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-4 flex flex-col justify-between hover:border-white/[0.12] hover:bg-white/[0.03] transition-all group/card"
+                className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3 sm:p-4 flex flex-col justify-between hover:border-white/[0.12] hover:bg-white/[0.03] transition-all group/card w-full min-w-0 overflow-hidden"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-sm font-bold text-white group-hover/card:text-amber-300 transition-colors truncate">
-                          {staple.name}
-                        </p>
-                        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-white/60">
+                      <p className="text-xs sm:text-sm font-bold text-white group-hover/card:text-amber-300 transition-colors break-words leading-snug">
+                        {staple.name}
+                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-white/65">
                           {staple.portionSize || "1 serving"}
                         </span>
-                        <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-white/40">
+                        <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-white/45">
                           {staple.mealType === "any" ? "Any Meal" : staple.mealType}
                         </span>
                       </div>
-                      <p className="text-xs text-white/45 mt-1 leading-relaxed">
-                        {staple.recipe}
-                      </p>
+                      {staple.recipe && (
+                        <p className="text-[11px] sm:text-xs text-white/45 mt-1.5 leading-snug line-clamp-2 sm:line-clamp-none break-words">
+                          {staple.recipe}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         onClick={() => onEditStaple(staple)}
                         title="Edit staple & recipe"
-                        className="text-white/30 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.05] transition-colors"
+                        aria-label="Edit staple"
+                        className="text-white/40 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.05] transition-colors"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => onDeleteStaple(staple)}
                         title="Delete staple"
-                        className="text-white/30 hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-500/10 transition-colors"
+                        aria-label="Delete staple"
+                        className="text-white/40 hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-500/10 transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
 
-                  {/* Macro Strip */}
-                  <div className="flex items-center gap-2 mt-2.5 text-xs font-sans">
-                    <span className="font-bold text-white">
+                  {/* Macro Strip (flex-wrap prevents horizontal overflow on narrow phones) */}
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2 text-xs font-sans">
+                    <span className="font-bold text-white mr-0.5">
                       {Math.round(staple.calories)} <span className="text-[10px] font-normal text-white/40">kcal</span>
                     </span>
-                    <span className="text-orange-400 font-semibold bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20 text-[11px]">
+                    <span className="text-orange-400 font-semibold bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20 text-[10px] sm:text-[11px]">
                       P {staple.protein}g
                     </span>
-                    <span className="text-emerald-400 font-semibold bg-emerald-400/10 px-2 py-0.5 rounded-full border border-emerald-400/20 text-[11px]">
+                    <span className="text-emerald-400 font-semibold bg-emerald-400/10 px-2 py-0.5 rounded-full border border-emerald-400/20 text-[10px] sm:text-[11px]">
                       C {staple.carbs}g
                     </span>
-                    <span className="text-blue-400 font-semibold bg-blue-400/10 px-2 py-0.5 rounded-full border border-blue-400/20 text-[11px]">
+                    <span className="text-blue-400 font-semibold bg-blue-400/10 px-2 py-0.5 rounded-full border border-blue-400/20 text-[10px] sm:text-[11px]">
                       F {staple.fats}g
                     </span>
                   </div>
                 </div>
 
-                {/* 1-Tap Quick Log Actions */}
-                <div className="flex items-center gap-1.5 pt-3 mt-3 border-t border-white/[0.04]">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-white/30 mr-1">Log to:</span>
+                {/* 1-Tap Quick Log Actions (4-column grid on mobile -> zero overflow!) */}
+                <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center gap-1.5 pt-2.5 mt-2.5 border-t border-white/[0.04]">
+                  <span className="col-span-4 sm:col-span-1 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-white/35 sm:mr-1">
+                    Log to
+                  </span>
                   {(["breakfast", "lunch", "snacks", "dinner"] as MealType[]).map(mKey => {
                     const isPreferred = staple.mealType === mKey;
                     const isLogging = loggingKey === `${mKey}:${staple.id}`;
@@ -1647,18 +1666,18 @@ function StaplesManagerModal({
                         onClick={() => onLogStaple(mKey, staple)}
                         disabled={!!loggingKey}
                         title={`1-tap log to ${mKey}`}
-                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-1 ${
+                        className={`justify-center px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-xl sm:rounded-full text-[10px] font-bold uppercase tracking-wide sm:tracking-wider transition-all flex items-center gap-1 min-w-0 whitespace-nowrap ${
                           isPreferred
                             ? "bg-amber-400/15 border border-amber-400/30 text-amber-300 hover:bg-amber-400/25 shadow-sm"
-                            : "bg-white/[0.03] border border-white/[0.06] text-white/50 hover:bg-white/[0.08] hover:text-white"
+                            : "bg-white/[0.03] border border-white/[0.06] text-white/60 hover:bg-white/[0.08] hover:text-white"
                         }`}
                       >
                         {isLogging ? (
-                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                          <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
                         ) : (
-                          <Plus className="w-2.5 h-2.5" />
+                          <Plus className="w-2.5 h-2.5 shrink-0" />
                         )}
-                        <span>{mKey === "breakfast" ? "B'fast" : mKey.charAt(0).toUpperCase() + mKey.slice(1)}</span>
+                        <span className="truncate">{mKey === "breakfast" ? "B'fast" : mKey.charAt(0).toUpperCase() + mKey.slice(1)}</span>
                       </button>
                     );
                   })}
@@ -1702,19 +1721,62 @@ function sanitizeLog(rawLog: DayLog): DayLog {
 export default function DailyLog() {
   const { currentUser, userProfile } = useAuth();
   const { hash } = useLocation();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const mealParam = searchParams.get("meal") as MealType | null;
+  const dateParam = searchParams.get("date");
 
   const today = todayStr();
-  const dayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
+  const initialDate = isValidDateStr(dateParam) && dateParam <= today ? dateParam : today;
+  const [selectedDate, setSelectedDate] = useState<string>(initialDate);
+  const selectedDateRef = useRef<string>(selectedDate);
+  selectedDateRef.current = selectedDate;
 
-  const cachedLog = getCachedData<DayLog>("daily_log_" + today);
+  useEffect(() => {
+    const nextDate = isValidDateStr(dateParam) && dateParam <= today ? dateParam : today;
+    setSelectedDate(nextDate);
+  }, [dateParam, today]);
+
+  const isViewingToday = selectedDate === today;
+  const selectedDateObj = useMemo(() => parseLocalDateStr(selectedDate), [selectedDate]);
+  const dayName = useMemo(
+    () => selectedDateObj.toLocaleDateString("en-US", { weekday: "long" }),
+    [selectedDateObj]
+  );
+  const relativeDateLabel = useMemo(
+    () => formatRelativeDateLabel(selectedDate, today),
+    [selectedDate, today]
+  );
+
+  const cachedInitialLog = getCachedData<DayLog>("daily_log_" + initialDate);
+  const cachedAllMenus = getCachedData<MealPlan[]>("weekly_menu_all");
   const cachedMenu = getCachedData<MealPlan>("weekly_menu_" + dayName);
   const cachedStaples = getCachedData<StapleMeal[]>("user_staples");
 
-  const [log, setLog]         = useState<DayLog>(() => cachedLog ? sanitizeLog(cachedLog) : { breakfast: [], lunch: [], dinner: [], snacks: [] });
-  const [menu, setMenu]       = useState<MealPlan | null>(cachedMenu || null);
-  const [loading, setLoading] = useState(!cachedLog);
+  const [log, setLog]         = useState<DayLog>(() => cachedInitialLog ? sanitizeLog(cachedInitialLog) : { breakfast: [], lunch: [], dinner: [], snacks: [] });
+  const [allMenus, setAllMenus] = useState<MealPlan[]>(() => cachedAllMenus || []);
+  const menu = useMemo(
+    () => allMenus.find(d => d.day === dayName) || allMenus[0] || cachedMenu || null,
+    [allMenus, dayName, cachedMenu]
+  );
+  const [loading, setLoading] = useState(!cachedInitialLog);
+  const [dateLoading, setDateLoading] = useState(false);
+
+  const selectDate = useCallback((nextDate: string) => {
+    if (!isValidDateStr(nextDate) || nextDate > today) return;
+    setPicker(null);
+    setEditingEntry(null);
+    setPhotoItems(null);
+    setEntryToDelete(null);
+    setSelectedDate(nextDate);
+    selectedDateRef.current = nextDate;
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextDate === today) {
+      nextParams.delete("date");
+    } else {
+      nextParams.set("date", nextDate);
+    }
+    setSearchParams(nextParams, { replace: true });
+  }, [today, searchParams, setSearchParams]);
   const [picker, setPicker]   = useState<{ mealType: MealType; foodName: string; isCustom?: boolean } | null>(null);
   const [estimating, setEstimating] = useState<string | null>(null);
   const [analyzing, setAnalyzing]   = useState<MealType | null>(null);
@@ -1725,6 +1787,8 @@ export default function DailyLog() {
 
   // Active Meal Tab for Mobile Scroll Reduction
   const [activeMealFilter, setActiveMealFilter] = useState<MealType | "all">("all");
+  const [expandedEmptyMeals, setExpandedEmptyMeals] = useState<Partial<Record<MealType, boolean>>>({});
+  const upcomingMeal = useMemo(() => getCurrentUpcomingMeal(), []);
 
   // React to meal query param from Home page or external links
   useEffect(() => {
@@ -1765,27 +1829,47 @@ export default function DailyLog() {
     }
   }, [hash]);
 
-  const loadLog = useCallback(async () => {
+  const loadLogForDate = useCallback(async (targetDate: string) => {
     if (!currentUser) return;
+    const cached = getCachedData<DayLog>("daily_log_" + targetDate);
+    if (cached) {
+      setLog(sanitizeLog(cached));
+      setDateLoading(false);
+    } else {
+      setLog({ breakfast: [], lunch: [], dinner: [], snacks: [] });
+      setDateLoading(true);
+    }
+
     try {
-      const snap = await getDoc(doc(db, "users", currentUser.uid, "logs", today));
+      const snap = await getDoc(doc(db, "users", currentUser.uid, "logs", targetDate));
+      if (targetDate !== selectedDateRef.current) return;
+
       if (snap.exists()) {
         const d = snap.data();
         const raw = { breakfast: d.breakfast||[], lunch: d.lunch||[], dinner: d.dinner||[], snacks: d.snacks||[] };
         const freshLog = sanitizeLog(raw);
         setLog(freshLog);
-        setCachedData("daily_log_" + today, freshLog);
+        setCachedData("daily_log_" + targetDate, freshLog);
         const hadOversized = (["breakfast", "lunch", "dinner", "snacks"] as MealType[]).some(m =>
           (raw[m] || []).some((item: MacroEntry) => item?.quantity && (item.quantity.length > 25 || item.quantity.includes(",")))
         );
         if (hadOversized) {
-          setDoc(doc(db, "users", currentUser.uid, "logs", today), freshLog, { merge: true }).catch(() => {});
+          setDoc(doc(db, "users", currentUser.uid, "logs", targetDate), freshLog, { merge: true }).catch(() => {});
         }
+      } else {
+        const emptyLog: DayLog = { breakfast: [], lunch: [], dinner: [], snacks: [] };
+        setLog(emptyLog);
+        setCachedData("daily_log_" + targetDate, emptyLog);
       }
     } catch (e) {
       console.error(e);
+    } finally {
+      if (targetDate === selectedDateRef.current) {
+        setDateLoading(false);
+      }
+      setLoading(false);
     }
-  }, [currentUser, today]);
+  }, [currentUser]);
 
   const loadMenu = useCallback(async () => {
     if (!currentUser) return;
@@ -1795,9 +1879,11 @@ export default function DailyLog() {
         const menuDoc = snap.docs[0];
         const menuData = menuDoc.data();
         const ext: MealPlan[] = menuData.extractedData || [];
-        const selected = ext.find(d => d.day === dayName) || ext[0] || null;
-        setMenu(selected);
-        if (selected) setCachedData("weekly_menu_" + dayName, selected);
+        setAllMenus(ext);
+        setCachedData("weekly_menu_all", ext);
+        ext.forEach(d => {
+          if (d?.day) setCachedData("weekly_menu_" + d.day, d);
+        });
 
         // Pre-load stored portion profiles
         const storedProfiles = menuData.portionProfiles || {};
@@ -1837,7 +1923,7 @@ export default function DailyLog() {
     } catch (e) {
       console.error(e);
     }
-  }, [currentUser, dayName]);
+  }, [currentUser]);
 
   const loadStaples = useCallback(async () => {
     if (!currentUser) return;
@@ -1865,11 +1951,15 @@ export default function DailyLog() {
   }, [currentUser]);
 
   useEffect(() => {
-    Promise.all([loadLog(), loadMenu()]).finally(() => setLoading(false));
-    loadStaples();
-  }, [loadLog, loadMenu, loadStaples]);
+    loadLogForDate(selectedDate);
+  }, [loadLogForDate, selectedDate]);
 
-  // Intelligent background pre-warm of portion presets for today's menu items
+  useEffect(() => {
+    loadMenu();
+    loadStaples();
+  }, [loadMenu, loadStaples]);
+
+  // Batch pre-warm any remaining uncached dishes for the viewed day in 1 call (instead of 15 concurrent requests)
   useEffect(() => {
     if (!menu) return;
     const allDishes = Array.from(
@@ -1883,13 +1973,10 @@ export default function DailyLog() {
           .filter(Boolean)
       )
     );
-
-    // Warm up portion presets in background so clicking any pill is 0ms
-    allDishes.slice(0, 15).forEach((dish) => {
-      if (!getCachedPortionProfile(dish)) {
-        getFoodPortionProfile(dish).catch(() => {});
-      }
-    });
+    const missing = allDishes.filter((dish) => !getCachedPortionProfile(dish));
+    if (missing.length > 0) {
+      batchClassifyFoodPortions(missing).catch(() => {});
+    }
   }, [menu]);
 
   const persistStaples = async (newStaples: StapleMeal[]) => {
@@ -1919,6 +2006,9 @@ export default function DailyLog() {
   };
 
   const logStaple = async (targetMeal: MealType, staple: StapleMeal) => {
+    if (dateLoading) return;
+    const targetDate = selectedDateRef.current;
+    const baseLog = log;
     const logKey = `${targetMeal}:${staple.id}`;
     setLoggingStapleKey(logKey);
     try {
@@ -1933,11 +2023,11 @@ export default function DailyLog() {
         loggedAt: new Date().toISOString(),
       };
       const newLog = {
-        ...log,
-        [targetMeal]: [...(log[targetMeal] || []), entry],
+        ...baseLog,
+        [targetMeal]: [...(baseLog[targetMeal] || []), entry],
       };
-      setLog(newLog);
-      await persist(newLog);
+      if (targetDate === selectedDateRef.current) setLog(newLog);
+      await persist(newLog, targetDate);
     } catch (err) {
       console.error("[logStaple] Error:", err);
       setToast("Failed to log staple. Please try again.");
@@ -1955,22 +2045,25 @@ export default function DailyLog() {
     }
   }, [loading, hash]);
 
-  const persist = async (newLog: DayLog) => {
-    setCachedData("daily_log_" + today, newLog);
+  const persist = async (newLog: DayLog, targetDate: string = selectedDateRef.current) => {
+    setCachedData("daily_log_" + targetDate, newLog);
+    clearCachedData("progress_7_days_v2");
     if (!currentUser) return;
     const all = [...newLog.breakfast,...newLog.lunch,...newLog.dinner,...newLog.snacks];
     const totals = all.reduce((a,i)=>({calories:a.calories+i.calories,protein:a.protein+i.protein,carbs:a.carbs+i.carbs,fats:a.fats+i.fats}),{calories:0,protein:0,carbs:0,fats:0});
-    await setDoc(doc(db,"users",currentUser.uid,"logs",today),{...newLog,totals,date:today});
+    await setDoc(doc(db,"users",currentUser.uid,"logs",targetDate),{...newLog,totals,date:targetDate});
   };
 
   const updateItem = async (mealType: MealType, updated: MacroEntry) => {
+    if (dateLoading) return;
+    const targetDate = selectedDateRef.current;
     const newLog = {
       ...log,
       [mealType]: (log[mealType] || []).map(i => i.id === updated.id ? updated : i)
     };
     setLog(newLog);
-    await persist(newLog);
     setEditingEntry(null);
+    await persist(newLog, targetDate);
   };
 
     const logWithQuantity = async (
@@ -1980,6 +2073,9 @@ export default function DailyLog() {
     isCustom = false,
     precalculatedMacros?: { calories: number; protein: number; carbs: number; fats: number; name?: string }
   ) => {
+    if (dateLoading) return;
+    const targetDate = selectedDateRef.current;
+    const baseLog = log;
     let finalFood = foodName;
     let finalQty = quantity;
 
@@ -2004,9 +2100,9 @@ export default function DailyLog() {
         loggedAt: new Date().toISOString(),
         ...macroValues,
       };
-      const newLog = { ...log, [mealType]: [...(log[mealType] || []), entry] };
-      setLog(newLog);
-      persist(newLog).catch(console.error);
+      const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+      if (targetDate === selectedDateRef.current) setLog(newLog);
+      persist(newLog, targetDate).catch(console.error);
       return;
     }
 
@@ -2023,9 +2119,9 @@ export default function DailyLog() {
         loggedAt: new Date().toISOString(),
         ...macroValues,
       };
-      const newLog = { ...log, [mealType]: [...(log[mealType] || []), entry] };
-      setLog(newLog);
-      await persist(newLog);
+      const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+      if (targetDate === selectedDateRef.current) setLog(newLog);
+      await persist(newLog, targetDate);
     } catch (e: any) {
       console.error("[logWithQuantity] Error:", e);
       if (e?.message === "INVALID_FOOD") {
@@ -2040,17 +2136,18 @@ export default function DailyLog() {
   };
 
   const removeItem = async (mealType: MealType, id: string) => {
+    if (dateLoading) return;
+    const targetDate = selectedDateRef.current;
     const newLog = { ...log, [mealType]: log[mealType].filter(i=>i.id!==id) };
-    setLog(newLog); await persist(newLog);
+    setLog(newLog);
+    await persist(newLog, targetDate);
   };
 
   const handlePhotoSelect = (mealType: MealType, file: File) => {
     setAnalyzing(mealType);
-    const reader = new FileReader();
-    reader.onload = async (e) => {
+    const runAnalysis = async (base64: string, mimeType: string) => {
       try {
-        const dataUrl = e.target?.result as string;
-        const result = await analyzePlate(dataUrl.split(",")[1], file.type);
+        const result = await analyzePlate(base64, mimeType);
         if (result.items && result.items.length > 0) {
           setPhotoItems({ mealType, items: result.items });
         } else {
@@ -2065,18 +2162,46 @@ export default function DailyLog() {
         setAnalyzing(null);
       }
     };
-    reader.readAsDataURL(file);
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressed = canvas.toDataURL("image/jpeg", 0.78);
+        runAnalysis(compressed.split(",")[1], "image/jpeg");
+      } else {
+        const reader = new FileReader();
+        reader.onload = (ev) => runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
+        reader.readAsDataURL(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = (ev) => runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
+      reader.readAsDataURL(file);
+    };
+    img.src = objectUrl;
   };
 
   const confirmPhotoItems = async (items: any[]) => {
-    if (!photoItems) return;
+    if (!photoItems || dateLoading) return;
+    const targetDate = selectedDateRef.current;
     const { mealType } = photoItems;
     const entries: MacroEntry[] = items.map(item => ({
       id: Date.now().toString()+Math.random(), name: item.name, quantity: item.quantity||"",
       loggedAt: new Date().toISOString(), ...sanitizeMacros({ calories: Number(item.calories)||0, protein: Number(item.protein)||0, carbs: Number(item.carbs)||0, fats: Number(item.fats)||0 }),
     }));
     const newLog = { ...log, [mealType]: [...(log[mealType]||[]), ...entries] };
-    setLog(newLog); await persist(newLog); setPhotoItems(null);
+    setLog(newLog); setPhotoItems(null); await persist(newLog, targetDate);
   };
 
   const totals = [...log.breakfast,...log.lunch,...log.dinner,...log.snacks].reduce(
@@ -2179,13 +2304,13 @@ export default function DailyLog() {
         />
       )}
 
-      {/* Custom Toast */}
+      {/* Custom Toast (clears mobile header bar on <lg) */}
       {toast && (
-        <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[200] animate-in fade-in slide-in-from-top-4 duration-300 max-w-md w-[90%]">
-          <div className="bg-amber-500/10 border border-amber-500/25 backdrop-blur-xl rounded-2xl px-5 py-3.5 flex items-center gap-3 shadow-2xl">
+        <div className="fixed top-16 lg:top-6 left-1/2 -translate-x-1/2 z-[200] animate-in fade-in slide-in-from-top-4 duration-300 max-w-md w-[92%]">
+          <div className="bg-[#18150f]/95 border border-amber-500/30 backdrop-blur-xl rounded-2xl px-4 py-3 flex items-center gap-3 shadow-2xl">
             <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
-            <p className="text-sm font-medium text-amber-200 flex-1 leading-snug">{toast}</p>
-            <button onClick={() => setToast(null)} className="text-amber-400/50 hover:text-amber-200 transition-colors ml-1 p-1">
+            <p className="text-xs sm:text-sm font-medium text-amber-200 flex-1 leading-snug">{toast}</p>
+            <button onClick={() => setToast(null)} className="text-amber-400/60 hover:text-amber-200 transition-colors ml-1 p-1 shrink-0">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -2196,14 +2321,14 @@ export default function DailyLog() {
       <div className="flex items-center justify-between gap-2 sm:gap-4 w-full min-w-0">
         <div className="min-w-0 flex-1">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-white/50 mb-1.5">
-            <Sparkles className="w-3 h-3 text-emerald-400" />
-            <span>Daily Intake</span>
+            <Sparkles className={`w-3 h-3 ${isViewingToday ? "text-emerald-400" : "text-amber-400"}`} />
+            <span>{isViewingToday ? "Daily Intake" : "Past Log"}</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tightest font-sans truncate">
             Nutrition Log
           </h1>
           <p className="text-xs text-white/45 mt-0.5 truncate">
-            {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}
+            {selectedDateObj.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: selectedDateObj.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined })}
           </p>
         </div>
         
@@ -2216,13 +2341,78 @@ export default function DailyLog() {
           <div className="text-left">
             <p className="text-xs font-bold leading-tight flex items-center gap-1.5">
               <span>My Staples</span>
-              <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-amber-400/15 text-amber-300 font-semibold border border-amber-400/20">
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 font-semibold border border-amber-400/20">
                 {staples.length}
               </span>
             </p>
             <p className="text-[9px] text-white/40 hidden sm:block">Custom Recipes</p>
           </div>
         </button>
+      </div>
+
+      {/* Compact Date Switcher (Supports Editing & Backfilling Any Past Day) */}
+      <div className={`rounded-2xl border p-1.5 flex items-center justify-between gap-1.5 transition-all ${
+        isViewingToday
+          ? "bg-[#121418] border-white/[0.08]"
+          : "bg-amber-500/[0.06] border-amber-500/25"
+      }`}>
+        <button
+          type="button"
+          onClick={() => selectDate(shiftLocalDateStr(selectedDate, -1))}
+          aria-label="Previous day"
+          className="w-9 h-9 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] flex items-center justify-center text-white/70 hover:text-white active:scale-95 transition-all shrink-0 cursor-pointer"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+
+        <label className="relative flex-1 min-w-0 flex items-center justify-center gap-2 h-9 px-3 rounded-xl hover:bg-white/[0.04] transition-colors cursor-pointer select-none">
+          {dateLoading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400 shrink-0" />
+          ) : (
+            <Calendar className={`w-3.5 h-3.5 shrink-0 ${isViewingToday ? "text-emerald-400" : "text-amber-400"}`} />
+          )}
+          <span className="text-xs font-bold text-white truncate">
+            {isViewingToday || relativeDateLabel === "Yesterday"
+              ? `${relativeDateLabel} · ${selectedDateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`
+              : relativeDateLabel}
+          </span>
+          {!isViewingToday && (
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/25 shrink-0">
+              Editing Past Log
+            </span>
+          )}
+          <input
+            type="date"
+            aria-label="Choose date to log or edit"
+            max={today}
+            value={selectedDate}
+            onChange={(e) => {
+              if (e.target.value) selectDate(e.target.value);
+            }}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
+          />
+        </label>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isViewingToday && (
+            <button
+              type="button"
+              onClick={() => selectDate(today)}
+              className="h-9 px-2.5 sm:px-3 rounded-xl bg-white text-black text-[11px] font-bold hover:bg-white/90 active:scale-95 transition-all shrink-0 cursor-pointer"
+            >
+              Today
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => selectDate(shiftLocalDateStr(selectedDate, 1))}
+            disabled={isViewingToday}
+            aria-label="Next day"
+            className="w-9 h-9 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] flex items-center justify-center text-white/70 hover:text-white disabled:opacity-25 disabled:pointer-events-none active:scale-95 transition-all shrink-0 cursor-pointer"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Apple Fitness Activity Rings Overview Card */}
@@ -2235,6 +2425,7 @@ export default function DailyLog() {
               size={120}
               strokeWidth={10}
               ringGap={3.5}
+              loading={dateLoading}
             />
             <span className="text-[10px] font-mono font-semibold uppercase tracking-widest text-white/35 mt-2">
               Cal &middot; Pro &middot; Carb &middot; Fat
@@ -2276,7 +2467,7 @@ export default function DailyLog() {
                   <div key={m.label} className="bg-white/[0.02] border border-white/[0.04] rounded-2xl p-2.5 space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="text-white/40 uppercase tracking-wider font-bold text-[9px]">{m.label}</span>
-                      <span className={`text-[9px] font-mono font-bold flex items-center gap-0.5 px-1.5 py-0.2 rounded-md ${cue.colorClasses}`}>
+                      <span className={`text-[9px] font-mono font-bold flex items-center gap-0.5 px-1.5 py-0.5 rounded-md ${cue.colorClasses}`}>
                         <span>{cue.arrow}</span>
                         <span>{cue.pct}%</span>
                       </span>
@@ -2336,42 +2527,71 @@ export default function DailyLog() {
         const quickChips = cleanedMenuItems.filter(item => !alreadyLogged.has(item.toUpperCase()));
         const mealKcal = loggedItems.reduce((s,i)=>s+i.calories,0);
         const mealStaples = staples.filter(s => s.mealType === "any" || s.mealType === key);
+        const isEmptyInactiveOnMobile =
+          activeMealFilter === "all" &&
+          loggedItems.length === 0 &&
+          key !== upcomingMeal &&
+          !expandedEmptyMeals[key];
 
         return (
-          <div key={key} id={key} className="rounded-3xl bg-[#121418] border border-white/[0.06] p-5 md:p-6 space-y-5 scroll-mt-24 group hover:border-white/[0.12] transition-all">
+          <div key={key} id={key} className="rounded-3xl bg-[#121418] border border-white/[0.06] p-3.5 sm:p-5 md:p-6 space-y-3 sm:space-y-4 scroll-mt-24 group hover:border-white/[0.12] transition-all">
             {/* Meal Header */}
-            <div className="flex items-center gap-3">
-              <div className={`w-9 h-9 rounded-2xl flex items-center justify-center border ${bg} ${border}`}>
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-2xl flex items-center justify-center border shrink-0 ${bg} ${border}`}>
                 <Icon className={`w-4 h-4 ${color}`} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-bold text-white tracking-tight">{label}</p>
-                {mealKcal > 0 && (
+                {mealKcal > 0 ? (
                   <p className="text-[11px] font-sans font-medium text-white/40">{Math.round(mealKcal)} kcal</p>
-                )}
+                ) : isEmptyInactiveOnMobile ? (
+                  <p className="text-[10px] text-white/35 sm:hidden">
+                    {quickChips.length + mealStaples.length > 0 ? `${quickChips.length + mealStaples.length} quick options` : "Empty slot"}
+                  </p>
+                ) : null}
               </div>
               
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {isEmptyInactiveOnMobile && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedEmptyMeals(prev => ({ ...prev, [key]: true }))}
+                    className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white text-black text-[11px] font-bold transition-all active:scale-95"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Log</span>
+                  </button>
+                )}
                 <button
                   onClick={() => setIsStaplesManagerOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] text-white/60 hover:bg-white/[0.08] hover:border-amber-400/30 hover:text-white text-xs font-semibold transition-all"
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] text-white/60 hover:bg-white/[0.08] hover:border-amber-400/30 hover:text-white text-xs font-semibold transition-all"
                   title="View & manage daily staples"
                 >
-                  <Bookmark className="w-3.5 h-3.5 text-amber-400" />
+                  <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span className="hidden sm:inline">Staples</span>
                 </button>
                 <button 
                   onClick={()=>fileRefs[key].current?.click()} 
                   disabled={analyzing===key}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all ${
+                  className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all ${
                     analyzing===key 
                       ? "border-white/10 text-white/30 bg-transparent" 
                       : "border-white/[0.08] bg-white/[0.03] text-white/70 hover:bg-white/[0.08] hover:text-white"
                   }`}
                 >
                   {analyzing===key ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-                  <span>{analyzing===key ? "Analyzing..." : "Photo"}</span>
+                  <span className="hidden xs:inline">{analyzing===key ? "Analyzing..." : "Photo"}</span>
                 </button>
+                {activeMealFilter === "all" && loggedItems.length === 0 && key !== upcomingMeal && expandedEmptyMeals[key] && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedEmptyMeals(prev => ({ ...prev, [key]: false }))}
+                    aria-label="Collapse empty meal slot"
+                    className="sm:hidden w-7 h-7 rounded-full bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5 rotate-180" />
+                  </button>
+                )}
                 <input 
                   type="file" 
                   accept="image/*" 
@@ -2383,21 +2603,23 @@ export default function DailyLog() {
               </div>
             </div>
 
+            <div className={isEmptyInactiveOnMobile ? "hidden sm:block space-y-3.5 sm:space-y-4" : "space-y-3.5 sm:space-y-4"}>
+
             {/* Logged Items List */}
             {loggedItems.length > 0 && (
-              <div className="space-y-1 pt-1">
+              <div className="space-y-1 pt-0.5">
                 {loggedItems.map(item => (
-                  <div key={item.id} className="flex items-center gap-3 p-3 rounded-2xl hover:bg-white/[0.02] border-b border-white/[0.04] last:border-0 transition-colors group/item">
+                  <div key={item.id} className="flex items-center gap-2 sm:gap-3 px-2.5 sm:px-3 py-2.5 rounded-2xl hover:bg-white/[0.02] border-b border-white/[0.04] last:border-0 transition-colors group/item">
                     <div
                       onClick={() => setEditingEntry({ mealType: key, item })}
                       className="flex-1 cursor-pointer min-w-0"
                     >
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-xs font-semibold text-white group-hover/item:text-emerald-400 transition-colors truncate">
+                      <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                        <p className="text-xs font-semibold text-white group-hover/item:text-emerald-400 transition-colors break-words leading-snug">
                           {item.name}
                         </p>
                         {item.quantity && (
-                          <span className="text-[10px] text-white/40 font-medium bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] text-white/50 font-medium bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-full whitespace-nowrap">
                             {item.quantity.length > 25 ? "1 serving" : item.quantity}
                           </span>
                         )}
@@ -2407,7 +2629,7 @@ export default function DailyLog() {
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-1 opacity-60 group-hover/item:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-0.5 sm:gap-1 opacity-75 sm:opacity-60 group-hover/item:opacity-100 transition-opacity shrink-0">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -2426,21 +2648,14 @@ export default function DailyLog() {
                           setIsStapleModalOpen(true);
                         }}
                         title="Save as permanent daily staple"
-                        className="text-white/30 hover:text-amber-400 transition-colors p-1.5 rounded-lg hover:bg-amber-400/10"
+                        className="text-white/35 hover:text-amber-400 transition-colors p-1.5 rounded-lg hover:bg-amber-400/10"
                       >
                         <Bookmark className="w-3.5 h-3.5"/>
                       </button>
                       <button
-                        onClick={() => setEditingEntry({ mealType: key, item })}
-                        title="Edit item or macros"
-                        className="text-white/30 hover:text-white transition-colors p-1.5 rounded-lg hover:bg-white/[0.05]"
-                      >
-                        <Pencil className="w-3.5 h-3.5"/>
-                      </button>
-                      <button
                         onClick={() => setEntryToDelete({ mealType: key, item })}
                         title="Delete item"
-                        className="text-white/30 hover:text-rose-400 transition-colors p-1.5 rounded-lg hover:bg-rose-500/10"
+                        className="text-white/35 hover:text-rose-400 transition-colors p-1.5 rounded-lg hover:bg-rose-500/10"
                       >
                         <Trash2 className="w-3.5 h-3.5"/>
                       </button>
@@ -2452,7 +2667,7 @@ export default function DailyLog() {
 
             {/* Unified Quick Suggestions: Staples + Today's Mess Menu */}
             {(mealStaples.length > 0 || quickChips.length > 0) && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pt-0.5">
                 {/* Daily Staples */}
                 {mealStaples.map(staple => {
                   const isLogging = loggingStapleKey === `${key}:${staple.id}`;
@@ -2460,17 +2675,17 @@ export default function DailyLog() {
                     <button
                       key={staple.id}
                       onClick={() => logStaple(key, staple)}
-                      disabled={!!loggingStapleKey}
+                      disabled={!!loggingStapleKey || dateLoading}
                       title={`1-tap log: ${staple.recipe}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold transition-all active:scale-[0.98] shadow-sm"
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-[11px] sm:text-xs font-semibold transition-all active:scale-[0.98] shadow-sm max-w-full text-left"
                     >
                       {isLogging ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
+                        <Loader2 className="w-3 h-3 animate-spin text-amber-300 shrink-0" />
                       ) : (
-                        <Sparkles className="w-3 h-3 text-amber-400" />
+                        <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
                       )}
-                      <span>{staple.name}</span>
-                      <span className="text-[10px] text-amber-300/60 font-normal">({staple.protein}g P)</span>
+                      <span className="truncate max-w-[170px] sm:max-w-none">{staple.name}</span>
+                      <span className="text-[10px] text-amber-300/70 font-normal shrink-0">({staple.protein}g P)</span>
                     </button>
                   );
                 })}
@@ -2484,15 +2699,15 @@ export default function DailyLog() {
                     <button 
                       key={item} 
                       onClick={() => setPicker({ mealType: key, foodName: cleanedItem })} 
-                      disabled={!!estimating}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-medium transition-all ${
+                      disabled={!!estimating || dateLoading}
+                      className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-full border text-[11px] sm:text-xs font-medium transition-all max-w-full ${
                         isLoading 
                           ? "border-white/10 text-white/30" 
                           : "border-white/[0.08] bg-white/[0.03] text-white/70 hover:bg-white/[0.08] hover:border-white/20 hover:text-white"
                       }`}
                     >
-                      {isLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3 text-white/40" />}
-                      <span>{cleanedItem}</span>
+                      {isLoading ? <Loader2 className="w-3 h-3 animate-spin shrink-0" /> : <Plus className="w-3 h-3 text-white/40 shrink-0" />}
+                      <span className="truncate">{cleanedItem}</span>
                     </button>
                   );
                 })}
@@ -2507,7 +2722,7 @@ export default function DailyLog() {
                 value={customInput[key]||""}
                 onChange={e => setCustomInput(prev => ({...prev, [key]: e.target.value}))}
                 onKeyDown={e => {
-                  if (e.key === "Enter" && customInput[key]?.trim()) {
+                  if (e.key === "Enter" && !dateLoading && customInput[key]?.trim()) {
                     const text = customInput[key]!.trim();
                     const parsed = parseCustomFoodInput(text);
                     const hasMeasurement = /\d+\s*(g|gm|gms|gram|grams|ml|l|ltr|kg)\b/i.test(text);
@@ -2543,12 +2758,13 @@ export default function DailyLog() {
                     setCustomInput(prev => ({ ...prev, [key]: "" }));
                   }
                 }}
-                disabled={!!estimating}
+                disabled={!!estimating || dateLoading}
                 className="px-5 py-2.5 bg-white text-black rounded-full text-xs font-bold uppercase tracking-wider hover:bg-white/90 active:scale-[0.98] disabled:opacity-40 transition-all flex items-center gap-1.5 shadow-sm"
               >
                 {estimating?.startsWith(key + ":") ? <Loader2 className="w-3.5 h-3.5 animate-spin text-black" /> : null}
                 <span>Add</span>
               </button>
+            </div>
             </div>
           </div>
         );
@@ -2558,7 +2774,7 @@ export default function DailyLog() {
       <ConfirmDialog
         open={!!entryToDelete}
         title="Remove logged food?"
-        description={entryToDelete ? `Are you sure you want to remove "${entryToDelete.item.name}" from your ${entryToDelete.mealType}?` : ""}
+        description={entryToDelete ? `Are you sure you want to remove "${entryToDelete.item.name}" from ${entryToDelete.mealType} (${relativeDateLabel})?` : ""}
         confirmLabel="Remove"
         cancelLabel="Keep"
         variant="danger"

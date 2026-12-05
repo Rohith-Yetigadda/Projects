@@ -241,9 +241,7 @@ export default function Landing() {
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-500/40 border border-amber-500/50" />
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/40 border border-emerald-500/50" />
               </div>
-              <div className="w-7 h-7 rounded-lg bg-white text-black flex items-center justify-center font-bold text-xs">
-                R
-              </div>
+              <CabochonLogo size={28} />
               <div>
                 <p className="text-xs font-bold text-white">Daily Dashboard Preview</p>
                 <p className="text-[11px] text-white/40">Target: Muscle Gain • 2,450 kcal • 140g Protein</p>
@@ -255,27 +253,27 @@ export default function Landing() {
             </div>
           </div>
 
-          {/* Macro Progress Cards */}
+          {/* Macro Progress Cards (Matched to Apple Fitness Activity Ring Palette) */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 my-5">
             <div className="p-3.5 rounded-2xl bg-[#0a0b0e] border border-white/[0.06]">
               <div className="flex items-center justify-between text-xs text-white/50 mb-1">
                 <span>Calories</span>
-                <span className="text-orange-400 font-mono text-[11px]">82%</span>
+                <span className="text-rose-400 font-mono text-[11px]">82%</span>
               </div>
               <p className="text-lg font-extrabold text-white font-mono">2,010 <span className="text-xs text-white/40 font-normal">/ 2,450 kcal</span></p>
               <div className="w-full h-1.5 bg-white/10 rounded-full mt-2 overflow-hidden">
-                <div className="h-full bg-orange-400 rounded-full" style={{ width: "82%" }} />
+                <div className="h-full bg-rose-500 rounded-full" style={{ width: "82%" }} />
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-[#0a0b0e] border border-white/[0.06]">
               <div className="flex items-center justify-between text-xs text-white/50 mb-1">
                 <span>Protein</span>
-                <span className="text-emerald-400 font-mono text-[11px]">91%</span>
+                <span className="text-orange-400 font-mono text-[11px]">91%</span>
               </div>
               <p className="text-lg font-extrabold text-white font-mono">128 <span className="text-xs text-white/40 font-normal">/ 140g</span></p>
               <div className="w-full h-1.5 bg-white/10 rounded-full mt-2 overflow-hidden">
-                <div className="h-full bg-emerald-400 rounded-full" style={{ width: "91%" }} />
+                <div className="h-full bg-orange-400 rounded-full" style={{ width: "91%" }} />
               </div>
             </div>
 
@@ -293,11 +291,11 @@ export default function Landing() {
             <div className="p-3.5 rounded-2xl bg-[#0a0b0e] border border-white/[0.06]">
               <div className="flex items-center justify-between text-xs text-white/50 mb-1">
                 <span>Fats</span>
-                <span className="text-purple-400 font-mono text-[11px]">75%</span>
+                <span className="text-emerald-400 font-mono text-[11px]">75%</span>
               </div>
               <p className="text-lg font-extrabold text-white font-mono">49 <span className="text-xs text-white/40 font-normal">/ 65g</span></p>
               <div className="w-full h-1.5 bg-white/10 rounded-full mt-2 overflow-hidden">
-                <div className="h-full bg-purple-400 rounded-full" style={{ width: "75%" }} />
+                <div className="h-full bg-emerald-400 rounded-full" style={{ width: "75%" }} />
               </div>
             </div>
           </div>
@@ -311,7 +309,7 @@ export default function Landing() {
                 </div>
                 <span className="text-xs font-bold text-white">Today's Hostel Lunch</span>
               </div>
-              <span className="text-xs font-mono font-bold text-white">710 kcal • 28.5g Protein</span>
+              <span className="text-xs font-mono font-bold text-white">810 kcal • 28.5g Protein</span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">

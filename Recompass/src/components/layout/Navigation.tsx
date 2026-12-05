@@ -146,7 +146,8 @@ export function MobileHeader() {
       <header className="lg:hidden flex items-center justify-between min-h-14 h-[calc(3.5rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] px-4 bg-[#0a0b0e]/90 backdrop-blur-xl border-b border-white/[0.06] shrink-0 z-40 sticky top-0">
         <button
           onClick={() => setMenuOpen(true)}
-          className="w-8 h-8 flex items-center justify-center rounded-xl bg-white/[0.05] border border-white/[0.08] text-white/70 hover:text-white transition-colors"
+          aria-label="Open menu"
+          className="w-10 h-10 flex items-center justify-center rounded-xl bg-white/[0.05] border border-white/[0.08] text-white/70 hover:text-white transition-colors"
         >
           <Menu className="w-4 h-4" />
         </button>
@@ -158,7 +159,8 @@ export function MobileHeader() {
 
         <Link
           to="/app/profile"
-          className="w-8 h-8 flex items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.05] text-white/80 hover:border-white/20 transition-colors"
+          aria-label="Profile"
+          className="w-10 h-10 flex items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.05] text-white/80 hover:border-white/20 transition-colors"
         >
           <User className="w-4 h-4" />
         </Link>
@@ -171,7 +173,7 @@ export function MobileHeader() {
           onClick={() => setMenuOpen(false)} 
         />
         
-        <div className={`relative w-72 h-full bg-[#0c0e12] border-r border-white/[0.08] shadow-2xl transition-transform duration-300 flex flex-col pb-safe ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}>
+        <div className={`relative w-72 h-full bg-[#0c0e12] border-r border-white/[0.08] shadow-2xl transition-transform duration-300 flex flex-col pt-[env(safe-area-inset-top)] pb-safe ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}>
           <div className="p-5 border-b border-white/[0.06] flex items-center justify-between bg-white/[0.02]">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center text-white font-bold text-sm">
@@ -184,7 +186,8 @@ export function MobileHeader() {
             </div>
             <button
               onClick={() => setMenuOpen(false)}
-              className="w-8 h-8 flex items-center justify-center rounded-xl bg-white/[0.05] text-white/50 hover:text-white transition-colors"
+              aria-label="Close menu"
+              className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/[0.05] text-white/50 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

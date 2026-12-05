@@ -10,6 +10,34 @@ export function getLocalDateStr(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function parseLocalDateStr(dateStr: string): Date {
+  const parts = dateStr.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return new Date();
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+export function isValidDateStr(dateStr: string | null | undefined): dateStr is string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const parsed = parseLocalDateStr(dateStr);
+  return !isNaN(parsed.getTime()) && getLocalDateStr(parsed) === dateStr;
+}
+
+export function shiftLocalDateStr(dateStr: string, deltaDays: number): string {
+  const d = parseLocalDateStr(dateStr);
+  d.setDate(d.getDate() + deltaDays);
+  return getLocalDateStr(d);
+}
+
+export function formatRelativeDateLabel(dateStr: string, today: string = getLocalDateStr()): string {
+  if (dateStr === today) return "Today";
+  if (dateStr === shiftLocalDateStr(today, -1)) return "Yesterday";
+  return parseLocalDateStr(dateStr).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export function getCurrentUpcomingMeal(): "breakfast" | "lunch" | "dinner" {
   const now = new Date();
   const time = now.getHours() + now.getMinutes() / 60;

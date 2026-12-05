@@ -51,7 +51,13 @@ export function clearAllCachedData(): void {
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && (k.startsWith(CACHE_PREFIX) || k.startsWith("recompass_"))) {
+      if (
+        k &&
+        (k.startsWith(CACHE_PREFIX) ||
+          (k.startsWith("recompass_") &&
+            !k.startsWith("recompass_saved_recipes_") &&
+            !k.startsWith("recompass_custom_gear_")))
+      ) {
         keysToRemove.push(k);
       }
     }

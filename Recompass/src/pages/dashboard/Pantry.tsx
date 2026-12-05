@@ -203,9 +203,10 @@ export default function Pantry() {
           let hadMigrations = false;
           const migrated: PantryItem[] = loaded.map(item => {
             const newCat = migrateFoodCategory(item.name, item.category);
-            if (newCat !== item.category) {
+            const normUnit = item.unit === "L" ? "l" : item.unit;
+            if (newCat !== item.category || normUnit !== item.unit) {
               hadMigrations = true;
-              return { ...item, category: newCat };
+              return { ...item, category: newCat, unit: normUnit };
             }
             return item;
           });
@@ -292,12 +293,22 @@ export default function Pantry() {
     setNewQuantity("1");
     setAddingItem(false);
 
-    // 2. If the category was ambiguous ("Other"), refine in the background with AI without blocking
-    if (parsed.category === "Other") {
-      classifyFoodWithAI(rawInput, fallbackQty, newUnit).then(aiResult => {
+    // 2. If category was ambiguous or composite/unrecognized, refine in background with Gemini AI
+    const shouldInferStock = parsed.category === "Other" && !/^\d/.test(rawInput) && fallbackQty === 1 && newUnit === "pcs";
+    if (parsed.category === "Other" || /\b(butter chicken|and|with|&)\b/i.test(rawInput)) {
+      classifyFoodWithAI(rawInput, fallbackQty, newUnit, { inferRealisticStock: shouldInferStock }).then(aiResult => {
         if (aiResult && aiResult.category !== "Other") {
           setItems(prev => {
-            const refined = prev.map(it => it.id === addedId ? { ...it, category: aiResult.category, name: aiResult.name || it.name } : it);
+            const refined = prev.map(it =>
+              it.id === addedId
+                ? {
+                    ...it,
+                    category: aiResult.category,
+                    name: aiResult.name || it.name,
+                    ...(shouldInferStock && aiResult.unit ? { unit: aiResult.unit, quantity: aiResult.quantity || it.quantity } : {}),
+                  }
+                : it
+            );
             setCachedData("pantry_items", refined);
             if (currentUser) {
               updateDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
@@ -493,43 +504,43 @@ export default function Pantry() {
   });
 
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-4 sm:space-y-6 animate-in fade-in duration-500 pb-2 sm:pb-4">
+    <div className="w-full max-w-4xl mx-auto space-y-3.5 sm:space-y-5 animate-in fade-in duration-500 pb-2 sm:pb-4">
       
-      {/* Toast Notification */}
+      {/* Toast Notification (clears mobile header bar on <lg) */}
       {notification && (
-        <div className="fixed top-18 right-4 md:right-8 z-50 px-4 py-2.5 rounded-2xl bg-white text-black font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200">
-          <Check className="w-4 h-4 text-emerald-600 stroke-[2.5]" />
-          <span>{notification}</span>
+        <div className="fixed top-16 lg:top-6 right-4 md:right-8 z-50 px-4 py-2.5 rounded-2xl bg-white text-black font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200 max-w-[calc(100vw-2rem)]">
+          <Check className="w-4 h-4 text-emerald-600 stroke-[2.5] shrink-0" />
+          <span className="truncate">{notification}</span>
         </div>
       )}
 
       {/* High-Density Header on Mobile */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-white/50 mb-1.5">
+      <div className="flex items-start sm:items-end justify-between gap-3">
+        <div className="min-w-0">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-white/50 mb-1">
             <Package className="w-3 h-3 text-orange-400" />
-            <span>Food & Ingredient Inventory</span>
+            <span>Food &amp; Inventory</span>
           </div>
           <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white tracking-tightest font-sans">
             Pantry
           </h1>
-          <p className="text-xs sm:text-sm font-normal text-white/45 mt-0.5">
+          <p className="text-xs sm:text-sm font-normal text-white/45 mt-0.5 hidden sm:block">
             Track your food inventory, protein staples, and ingredients.
           </p>
         </div>
 
         {/* Clean Header Action Pills */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <Link
             to="/app/cook"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/80 text-xs font-bold uppercase tracking-wider hover:bg-white/[0.08] hover:text-white transition-all shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/80 text-xs font-bold uppercase tracking-wider hover:bg-white/[0.08] hover:text-white transition-all shadow-sm"
           >
             <ChefHat className="w-3.5 h-3.5 text-orange-400" />
             <span>Cook</span>
           </Link>
           <Link
             to="/app/groceries"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/70 text-xs font-bold uppercase tracking-wider hover:bg-white/[0.08] hover:text-white transition-all"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/70 text-xs font-bold uppercase tracking-wider hover:bg-white/[0.08] hover:text-white transition-all"
           >
             <ShoppingCart className="w-3.5 h-3.5" />
             <span>Groceries</span>
@@ -538,33 +549,33 @@ export default function Pantry() {
       </div>
 
       {/* High-Density Minimal Metric Ribbon & Search */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 px-0.5">
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 px-0.5">
         
         {/* Metric Badges */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/[0.06] text-[11px] sm:text-xs font-semibold text-white/70">
-            <strong className="text-white font-sans">{items.length}</strong> in pantry
+          <span className="px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/[0.06] text-[11px] font-semibold text-white/70">
+            <strong className="text-white font-sans">{items.length}</strong> items
           </span>
-          <span className="px-2.5 py-1 rounded-full bg-orange-500/10 border border-orange-500/20 text-[11px] sm:text-xs font-semibold text-orange-400">
-            <strong className="text-orange-300 font-sans">{proteinCount}</strong> protein staples
+          <span className="px-2.5 py-1 rounded-full bg-orange-500/10 border border-orange-500/20 text-[11px] font-semibold text-orange-400">
+            <strong className="text-orange-300 font-sans">{proteinCount}</strong> protein
           </span>
           {lowStockCount > 0 ? (
             <button
               onClick={handleRestockAllLow}
-              className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-[11px] sm:text-xs font-bold text-amber-300 hover:bg-amber-500/20 transition-all flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20 transition-all flex items-center gap-1 cursor-pointer"
             >
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>{lowStockCount} low • Restock</span>
+              <span>{lowStockCount} low &bull; Restock</span>
             </button>
           ) : (
-            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] sm:text-xs font-semibold text-emerald-400">
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-[11px] font-semibold text-emerald-400">
               All stocked
             </span>
           )}
         </div>
 
         {/* Compact Search Bar */}
-        <div className="relative min-w-[180px] sm:min-w-[200px]">
+        <div className="relative min-w-0 sm:min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-white/35 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -577,96 +588,109 @@ export default function Pantry() {
 
       </div>
 
-      {/* Category Pills Strip */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none pr-8">
-        {CATEGORIES.map(category => (
-          <button
-            key={category}
-            onClick={() => setActiveCategory(category)}
-            className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 transition-all cursor-pointer ${
-              activeCategory === category
-                ? "bg-white text-black font-bold shadow-sm"
-                : "bg-white/[0.02] text-white/45 hover:text-white border border-white/[0.05]"
-            }`}
-          >
-            {category}
-          </button>
-        ))}
+      {/* Category Pills Strip (shows populated categories cleanly, no empty clutter) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+        {CATEGORIES.filter(cat => cat === "All" || cat === activeCategory || items.some(i => i.category === cat)).map(category => {
+          const catCount = category === "All" ? items.length : items.filter(i => i.category === category).length;
+          return (
+            <button
+              key={category}
+              onClick={() => setActiveCategory(category)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 ${
+                activeCategory === category
+                  ? "bg-white text-black font-bold shadow-sm"
+                  : "bg-white/[0.02] text-white/55 hover:text-white border border-white/[0.05]"
+              }`}
+            >
+              <span>{category}</span>
+              {category !== "All" && (
+                <span className={`text-[10px] font-mono ${activeCategory === category ? "text-black/60" : "text-white/35"}`}>
+                  {catCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
         {lowStockCount > 0 && (
           <button
             onClick={() => setFilterLowStockOnly(!filterLowStockOnly)}
             className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 border transition-all flex items-center gap-1 cursor-pointer ${
               filterLowStockOnly
                 ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
-                : "bg-white/[0.02] border-white/[0.05] text-white/45 hover:text-white"
+                : "bg-white/[0.02] border-white/[0.05] text-white/55 hover:text-white"
             }`}
           >
             <AlertTriangle className="w-3 h-3" />
-            <span>Low Stock ({lowStockCount})</span>
+            <span>Low ({lowStockCount})</span>
           </button>
         )}
       </div>
 
-      {/* Main Pantry Table Bento Container with Integrated Quick-Add Row */}
-      <div className="rounded-2xl sm:rounded-3xl bg-[#121418] border border-white/[0.06] overflow-hidden shadow-2xl">
+      {/* Main Pantry Table Bento Container with Integrated Responsive Quick-Add */}
+      <div className="rounded-2xl sm:rounded-3xl bg-[#121418] border border-white/[0.06] shadow-2xl">
         
-        {/* Streamlined Quick Add Row with Gemini AI Parsing */}
-        <form onSubmit={handleAddItem} className="flex items-center px-3 sm:px-5 h-12 sm:h-14 border-b border-white/[0.06] bg-white/[0.01] hover:bg-white/[0.02] transition-colors focus-within:bg-white/[0.03] gap-2 sm:gap-2.5">
-          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
-            {addingItem ? (
-              <div className="w-3.5 h-3.5 rounded-full border-2 border-white/20 border-t-white animate-spin" />
-            ) : (
-              <Plus className="w-4 h-4 text-white/60" />
-            )}
-          </div>
-          
-          {/* Main Item Name Input */}
-          <input
-            type="text"
-            placeholder="Add with AI (e.g. Peanut Butter, 6 Eggs, 500g Oats)..."
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            disabled={addingItem}
-            className="flex-1 min-w-0 h-full bg-transparent border-none focus:outline-none text-xs font-medium text-white placeholder:text-white/30"
-          />
-
-          {/* Inline Qty Box (Active and Visible in Both Mobile & Desktop) */}
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 bg-white/[0.03] border border-white/[0.06] rounded-xl px-1.5 sm:px-2 py-1">
-            <span className="text-[9px] sm:text-[10px] text-white/35 font-semibold uppercase">Qty</span>
+        {/* Responsive Quick Add Form: 2 crisp rows on mobile (<sm), 1 inline bar on sm:+ */}
+        <form onSubmit={handleAddItem} className="flex flex-col sm:flex-row sm:items-center p-2.5 sm:px-5 sm:py-0 sm:h-14 border-b border-white/[0.06] bg-white/[0.01] hover:bg-white/[0.02] transition-colors focus-within:bg-white/[0.03] gap-2 sm:gap-2.5 rounded-t-2xl sm:rounded-t-3xl">
+          <div className="flex items-center gap-2.5 flex-1 min-w-0 h-9 sm:h-full">
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
+              {addingItem ? (
+                <div className="w-3.5 h-3.5 rounded-full border-2 border-white/20 border-t-white animate-spin" />
+              ) : (
+                <Plus className="w-4 h-4 text-white/60" />
+              )}
+            </div>
+            
             <input
-              type="number"
-              step="any"
-              min="0"
-              value={newQuantity}
-              onChange={(e) => setNewQuantity(e.target.value)}
+              type="text"
+              placeholder="Add with AI (e.g. Peanut Butter, 6 Eggs, 500g Oats)..."
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
               disabled={addingItem}
-              className="w-8 sm:w-10 bg-transparent border-none text-center text-xs font-bold text-white focus:outline-none"
+              className="flex-1 min-w-0 h-full bg-transparent border-none focus:outline-none text-xs sm:text-sm font-medium text-white placeholder:text-white/35"
             />
           </div>
 
-          {/* Luxury Custom Unit Dropdown Popover */}
-          <UnitDropdown
-            unit={newUnit}
-            onChange={setNewUnit}
-            disabled={addingItem}
-          />
+          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-9 sm:pl-0">
+            <div className="flex items-center gap-1.5">
+              {/* Inline Qty Box */}
+              <div className="flex items-center gap-1 shrink-0 bg-white/[0.03] border border-white/[0.08] rounded-xl px-2 py-1">
+                <span className="text-[10px] text-white/35 font-semibold uppercase">Qty</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={newQuantity}
+                  onChange={(e) => setNewQuantity(e.target.value)}
+                  disabled={addingItem}
+                  className="w-10 bg-transparent border-none text-center text-xs font-bold text-white focus:outline-none"
+                />
+              </div>
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={!newName.trim() || addingItem}
-            className="px-3 sm:px-4 py-1.5 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider disabled:opacity-30 hover:bg-white/90 active:scale-[0.98] transition-all shrink-0 flex items-center gap-1 shadow-sm cursor-pointer"
-          >
-            {addingItem ? (
-              <span>Adding...</span>
-            ) : (
-              <span>Add</span>
-            )}
-          </button>
+              {/* Luxury Custom Unit Dropdown Popover */}
+              <UnitDropdown
+                unit={newUnit}
+                onChange={setNewUnit}
+                disabled={addingItem}
+              />
+            </div>
+
+            {/* Submit Button */}
+            <button
+              type="submit"
+              disabled={!newName.trim() || addingItem}
+              className="px-4 py-1.5 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider disabled:opacity-30 hover:bg-white/90 active:scale-[0.98] transition-all shrink-0 flex items-center gap-1 shadow-sm cursor-pointer"
+            >
+              {addingItem ? (
+                <span>Adding...</span>
+              ) : (
+                <span>Add</span>
+              )}
+            </button>
+          </div>
         </form>
 
         {/* Table Column Sorting Header (Desktop & Tablet) */}
-        <div className="hidden sm:grid grid-cols-[1fr_110px_160px_65px] md:grid-cols-[1fr_150px_170px_80px] items-center px-5 py-3 bg-white/[0.02] border-b border-white/[0.06] text-[10px] font-bold text-white/35 uppercase tracking-widest">
+        <div className="hidden sm:grid grid-cols-[1fr_130px_175px_72px] md:grid-cols-[1fr_150px_185px_80px] items-center px-5 py-3 bg-white/[0.02] border-b border-white/[0.06] text-[10px] font-bold text-white/35 uppercase tracking-widest">
           <button 
             onClick={() => {
               if (sortBy === "name") setSortOrder(sortOrder === "asc" ? "desc" : "asc");
@@ -742,12 +766,12 @@ export default function Pantry() {
                           {item.name}
                         </span>
                         {isLow && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[9px] font-bold text-amber-400 uppercase tracking-wider shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[9px] font-bold text-amber-400 uppercase tracking-wider shrink-0">
                             Low
                           </span>
                         )}
                         {isDepleted && (
-                          <span className="px-1.5 py-0.2 rounded-md bg-rose-500/10 border border-rose-500/30 text-[9px] font-bold text-rose-400 uppercase tracking-wider shrink-0">
+                          <span className="px-1.5 py-0.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-[9px] font-bold text-rose-400 uppercase tracking-wider shrink-0">
                             Depleted
                           </span>
                         )}
@@ -821,7 +845,7 @@ export default function Pantry() {
                 return (
                   <div
                     key={item.id}
-                    className={`grid grid-cols-[1fr_110px_160px_65px] md:grid-cols-[1fr_150px_170px_80px] items-center px-5 min-h-[50px] transition-colors hover:bg-white/[0.02] ${
+                    className={`grid grid-cols-[1fr_130px_175px_72px] md:grid-cols-[1fr_150px_185px_80px] items-center px-5 min-h-[50px] transition-colors hover:bg-white/[0.02] ${
                       isDepleted ? "bg-rose-500/[0.02] opacity-60" : isLow ? "bg-amber-500/[0.02]" : ""
                     }`}
                   >
@@ -874,11 +898,11 @@ export default function Pantry() {
                             }
                           }}
                           className={`h-7 px-1 text-center font-bold text-xs md:text-sm bg-white/[0.04] border border-white/[0.08] focus:border-white/40 focus:bg-white/[0.08] rounded-lg outline-none transition-all ${
-                            (item.unit === "g" || item.unit === "ml") ? "w-16" : "w-11"
+                            (item.unit === "g" || item.unit === "ml") ? "w-14" : "w-11"
                           } ${isDepleted ? "text-rose-400" : isLow ? "text-amber-400" : "text-white"}`}
                           title="Click to directly type quantity"
                         />
-                        <span className="text-[10px] text-white/40 ml-1.5 font-medium min-w-[24px] text-left">
+                        <span className="text-[10px] text-white/40 ml-1.5 font-medium whitespace-nowrap text-left">
                           {item.unit}
                         </span>
                       </div>

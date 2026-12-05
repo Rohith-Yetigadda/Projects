@@ -78,7 +78,7 @@ export function fastClassifyFood(
     if (rawUnit.startsWith("g") && !rawUnit.startsWith("gar")) parsedUnit = "g";
     else if (rawUnit.startsWith("kg")) parsedUnit = "kg";
     else if (rawUnit === "ml") parsedUnit = "ml";
-    else if (rawUnit.startsWith("l")) parsedUnit = "L";
+    else if (rawUnit.startsWith("l")) parsedUnit = "l";
     else if (rawUnit.startsWith("scoop")) parsedUnit = "scoops";
     else if (rawUnit.startsWith("pack")) parsedUnit = "packs";
     else if (rawUnit.startsWith("box")) parsedUnit = "box";
@@ -132,6 +132,13 @@ export function fastClassifyFood(
       }
     }
   }
+  // Protein (checked before Dairy so composite protein dishes like "Butter Chicken" aren't misclassified as Dairy)
+  else if (/\b(eggs?|egg whites?|boiled eggs?|chickens?|chicken breast|chicken curry|butter chicken|fish|fishes?|tuna|salmon|mutton|prawns?|tofu|soya|soya chunks?|nutrela|nutri|meat)\b/.test(lower)) {
+    category = "Protein";
+    if (parsedUnit === "pcs" && !matchLeading) {
+      parsedUnit = /egg/.test(lower) ? "pcs" : "g";
+    }
+  }
   // Dairy
   else if (/\b(milks?|toned milk|skim milk|dairy|curds?|dahi|yogurt|cheese|paneer|cottage cheese|butter|ghee|cream|malai|chaas|buttermilk|lassis?)\b/.test(lower)) {
     category = "Dairy";
@@ -140,16 +147,9 @@ export function fastClassifyFood(
         ? "ml"
         : /cheese/.test(lower)
         ? "slices"
-        : /paneer|butter/.test(lower)
+        : /paneer|butter|ghee/.test(lower)
         ? "g"
         : "packs";
-    }
-  }
-  // Protein
-  else if (/\b(eggs?|egg whites?|boiled eggs?|chickens?|chicken breast|chicken curry|fish|fishes?|tuna|salmon|mutton|prawns?|tofu|soya|soya chunks?|nutrela|nutri|meat)\b/.test(lower)) {
-    category = "Protein";
-    if (parsedUnit === "pcs" && !matchLeading) {
-      parsedUnit = /egg/.test(lower) ? "pcs" : "g";
     }
   }
   // Supplements
@@ -204,6 +204,11 @@ export function migrateFoodCategory(name: string, currentCategory: string): Food
   const n = (name || "").toLowerCase().trim();
   const c = (currentCategory || "").trim();
 
+  // Protein dish fix (e.g. Butter Chicken previously stored under Dairy)
+  if (/\b(chicken|fish|egg|tuna|salmon|mutton|prawn|tofu|soya)\b/i.test(n)) {
+    return "Protein";
+  }
+
   // Spreads check
   if (/\b(peanut butter|pb|mayo|mayonnaise|ketchup|tomato ketchup|jam|jams|marmalade|chocolate spread|nutella|hummus|cream cheese spread|spreads?)\b/i.test(n)) {
     return "Spreads";
@@ -225,16 +230,25 @@ export function migrateFoodCategory(name: string, currentCategory: string): Food
 export async function classifyFoodWithAI(
   input: string,
   fallbackQty = 1,
-  defaultUnit = "pcs"
+  defaultUnit = "pcs",
+  options?: { inferRealisticStock?: boolean }
 ): Promise<ClassifiedFood> {
   const trimmed = input.trim();
   if (!trimmed) {
     return { name: "", category: "Other", quantity: fallbackQty, unit: defaultUnit };
   }
 
-  // 1. Try instant fast classifier
+  const inferRealisticStock = Boolean(options?.inferRealisticStock);
+  const hasExplicitLeadingQty = /^\d+(?:\.\d+)?\s*[a-zA-Z]+/.test(trimmed);
+
+  // 1. Try instant fast classifier when it matches cleanly AND we don't need Gemini to infer missing stock pack sizes
   const instant = fastClassifyFood(trimmed, fallbackQty, defaultUnit);
-  if (instant.category !== "Other") {
+  const hasCompoundWords = /\b(and|with|&|\+|masala|curry|bowl|sandwich|wrap)\b/i.test(trimmed);
+  if (
+    instant.category !== "Other" &&
+    !hasCompoundWords &&
+    (!inferRealisticStock || hasExplicitLeadingQty)
+  ) {
     return instant;
   }
 
@@ -245,7 +259,7 @@ export async function classifyFoodWithAI(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "parse_and_classify_food",
-        payload: { input: trimmed, fallbackQty, defaultUnit }
+        payload: { input: trimmed, fallbackQty, defaultUnit, inferRealisticStock }
       })
     });
 
@@ -258,15 +272,18 @@ export async function classifyFoodWithAI(
         ) || "Other";
 
         const parsedQty = typeof data.quantity === "number" ? data.quantity : parseFloat(data.quantity) || fallbackQty;
+        const unitNorm = String(data.unit || defaultUnit).trim() === "L" ? "l" : String(data.unit || defaultUnit).trim();
 
         const result: ClassifiedFood = {
           name: data.name,
           category: matchedCat,
           quantity: Math.max(0, parsedQty),
-          unit: data.unit || defaultUnit
+          unit: unitNorm || defaultUnit
         };
 
-        saveToCache(trimmed, result);
+        if (!inferRealisticStock) {
+          saveToCache(trimmed, result);
+        }
         return result;
       }
     }
@@ -287,7 +304,7 @@ AVAILABLE CATEGORIES:
 OUTPUT STRICTLY AS JSON:
 {"name":"FOOD_NAME","category":"CATEGORY","quantity":${fallbackQty},"unit":"${defaultUnit}"}`;
 
-      const fallbackModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-3.8-flash"];
+      const fallbackModels = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"];
       let result: any = null;
       for (const m of fallbackModels) {
         try {
@@ -330,4 +347,56 @@ OUTPUT STRICTLY AS JSON:
   }
 
   return instant;
+}
+
+/**
+ * Batch-classifies grocery item names into pantry stock entries with realistic retail quantities via Gemini AI.
+ */
+export async function batchClassifyForPantryWithAI(
+  rawNames: string[]
+): Promise<Record<string, ClassifiedFood>> {
+  const unique = Array.from(new Set(rawNames.map(n => n.trim()).filter(Boolean)));
+  const fallbackMap: Record<string, ClassifiedFood> = {};
+  for (const name of unique) {
+    fallbackMap[name] = fastClassifyFood(name, 1, "pcs");
+  }
+  if (unique.length === 0) return fallbackMap;
+
+  try {
+    const res = await fetch("/api/compass", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "batch_classify_grocery_pantry",
+        payload: { items: unique }
+      })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data === "object" && !data.error) {
+        const result: Record<string, ClassifiedFood> = { ...fallbackMap };
+        for (const origName of unique) {
+          const entry = data[origName] || data[origName.toLowerCase()];
+          if (entry && entry.name) {
+            const catStr = String(entry.category || "").trim();
+            const matchedCat =
+              FOOD_CATEGORIES.find(c => c.toLowerCase() === catStr.toLowerCase()) ||
+              fallbackMap[origName].category;
+            const qty = Number(entry.quantity) > 0 ? Number(entry.quantity) : fallbackMap[origName].quantity;
+            const rawUnit = String(entry.unit || fallbackMap[origName].unit).trim();
+            result[origName] = {
+              name: String(entry.name),
+              category: matchedCat,
+              quantity: qty,
+              unit: rawUnit === "L" ? "l" : rawUnit,
+            };
+          }
+        }
+        return result;
+      }
+    }
+  } catch (err) {
+    console.warn("batchClassifyForPantryWithAI fallback:", err);
+  }
+  return fallbackMap;
 }

@@ -16,8 +16,6 @@ import {
   Info,
   ShoppingCart,
   AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
   X,
   Bookmark,
   ChevronLeft,
@@ -29,7 +27,8 @@ import {
 import type { PantryItem, StockStatus } from "./Pantry";
 import { getStockStatus } from "./Pantry";
 import { getRecipePantryImpact, applyPantryDeductions, type PantryDeduction } from "@/lib/pantryDeduction";
-import { setCachedData } from "@/lib/dataCache";
+import { setCachedData, clearCachedData } from "@/lib/dataCache";
+import { getLocalDateStr, shiftLocalDateStr } from "@/lib/dateUtils";
 
 type Recipe = {
   id: string;
@@ -107,7 +106,8 @@ export default function Cook() {
   const [selectedMethods, setSelectedMethods] = useState<string[]>(["any"]);
   const [customGearList, setCustomGearList] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem("recompass_custom_gear");
+      const uidKey = currentUser ? `recompass_custom_gear_${currentUser.uid}` : "recompass_custom_gear";
+      const saved = localStorage.getItem(uidKey) || localStorage.getItem("recompass_custom_gear");
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -125,6 +125,7 @@ export default function Cook() {
     if (!currentUser) {
       setRecipes([]);
       setSavedRecipes([]);
+      setCustomGearList([]);
       return;
     }
     try {
@@ -135,11 +136,35 @@ export default function Cook() {
         setIsFormCollapsed(true);
       }
       const saved = localStorage.getItem(`recompass_saved_recipes_${currentUser.uid}`);
-      setSavedRecipes(saved ? JSON.parse(saved) : []);
+      if (saved) setSavedRecipes(JSON.parse(saved));
+
+      const gear = localStorage.getItem(`recompass_custom_gear_${currentUser.uid}`) || localStorage.getItem("recompass_custom_gear");
+      if (gear) setCustomGearList(JSON.parse(gear));
     } catch {
       setRecipes([]);
-      setSavedRecipes([]);
     }
+
+    // Also hydrate savedRecipes & customGear from Firestore for cross-device durability
+    getDoc(doc(db, "users", currentUser.uid, "cook", "preferences"))
+      .then(snap => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        if (Array.isArray(d.savedRecipes)) {
+          setSavedRecipes(prev => {
+            if (d.savedRecipes.length === 0 && prev.length > 0) return prev;
+            try { localStorage.setItem(`recompass_saved_recipes_${currentUser.uid}`, JSON.stringify(d.savedRecipes)); } catch {}
+            return d.savedRecipes;
+          });
+        }
+        if (Array.isArray(d.customGear)) {
+          setCustomGearList(prev => {
+            const merged = Array.from(new Set([...prev, ...d.customGear]));
+            try { localStorage.setItem(`recompass_custom_gear_${currentUser.uid}`, JSON.stringify(merged)); } catch {}
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
   }, [currentUser]);
 
   const [activeRecipeTab, setActiveRecipeTab] = useState<"generated" | "saved">("generated");
@@ -161,6 +186,8 @@ export default function Cook() {
   // Meal logging states
   const [loggingRecipeId, setLoggingRecipeId] = useState<string | null>(null);
   const [loggedStatus, setLoggedStatus] = useState<{ [recipeId: string]: string }>({});
+  const [logSlotChoice, setLogSlotChoice] = useState<"auto" | "breakfast" | "lunch" | "snacks" | "dinner">("auto");
+  const [logDateChoice, setLogDateChoice] = useState<"today" | "yesterday">("today");
 
   // Recipe helpers: save for later, expand steps, clear
   const toggleSaveRecipe = (recipe: Recipe) => {
@@ -177,6 +204,12 @@ export default function Cook() {
         localStorage.setItem(key, JSON.stringify(updated));
       } catch (e) {
         console.warn("Failed to persist saved recipes", e);
+      }
+      if (currentUser) {
+        setDoc(doc(db, "users", currentUser.uid, "cook", "preferences"), {
+          savedRecipes: updated,
+          lastUpdated: new Date().toISOString(),
+        }, { merge: true }).catch(() => {});
       }
       return updated;
     });
@@ -303,7 +336,16 @@ export default function Cook() {
     if (!customGearList.includes(trimmed)) {
       const updated = [...customGearList, trimmed];
       setCustomGearList(updated);
-      try { localStorage.setItem("recompass_custom_gear", JSON.stringify(updated)); } catch {}
+      try {
+        const key = currentUser ? `recompass_custom_gear_${currentUser.uid}` : "recompass_custom_gear";
+        localStorage.setItem(key, JSON.stringify(updated));
+      } catch {}
+      if (currentUser) {
+        setDoc(doc(db, "users", currentUser.uid, "cook", "preferences"), {
+          customGear: updated,
+          lastUpdated: new Date().toISOString(),
+        }, { merge: true }).catch(() => {});
+      }
       const withoutAny = selectedMethods.filter(m => m !== "any");
       setSelectedMethods([...withoutAny, trimmed]);
     }
@@ -314,7 +356,16 @@ export default function Cook() {
     e.stopPropagation();
     const updated = customGearList.filter(g => g !== gear);
     setCustomGearList(updated);
-    try { localStorage.setItem("recompass_custom_gear", JSON.stringify(updated)); } catch {}
+    try {
+      const key = currentUser ? `recompass_custom_gear_${currentUser.uid}` : "recompass_custom_gear";
+      localStorage.setItem(key, JSON.stringify(updated));
+    } catch {}
+    if (currentUser) {
+      setDoc(doc(db, "users", currentUser.uid, "cook", "preferences"), {
+        customGear: updated,
+        lastUpdated: new Date().toISOString(),
+      }, { merge: true }).catch(() => {});
+    }
     const remainingSelected = selectedMethods.filter(m => m !== gear);
     setSelectedMethods(remainingSelected.length === 0 ? ["any"] : remainingSelected);
   };
@@ -351,6 +402,7 @@ export default function Cook() {
             ingredients: selectedIngredients,
             pantryItems: selectedPantryData,
             goal: userProfile?.goal || "high protein nutrition",
+            diet: userProfile?.diet || "eggetarian",
             methods: effectiveMethods,
             skillLevel: selectedSkill
           }
@@ -439,16 +491,19 @@ export default function Cook() {
     setLoggingRecipeId(recipe.id);
 
     try {
-      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      const today = getLocalDateStr();
+      const targetDate = logDateChoice === "yesterday" ? shiftLocalDateStr(today, -1) : today;
       const currentHour = new Date().getHours();
       
-      // Smart infer meal type based on hour
-      let mealType = "snacks";
-      if (currentHour >= 6 && currentHour < 11) mealType = "breakfast";
-      else if (currentHour >= 11 && currentHour < 16) mealType = "lunch";
-      else if (currentHour >= 18 && currentHour < 23) mealType = "dinner";
+      // Smart infer meal type based on hour unless user selected an explicit slot
+      let mealType = logSlotChoice === "auto" ? "snacks" : logSlotChoice;
+      if (logSlotChoice === "auto") {
+        if (currentHour >= 6 && currentHour < 11) mealType = "breakfast";
+        else if (currentHour >= 11 && currentHour < 16) mealType = "lunch";
+        else if (currentHour >= 18 && currentHour < 23) mealType = "dinner";
+      }
 
-      const logRef = doc(db, "users", currentUser.uid, "logs", today);
+      const logRef = doc(db, "users", currentUser.uid, "logs", targetDate);
       const logSnap = await getDoc(logRef);
 
       const logData = logSnap.exists()
@@ -487,6 +542,13 @@ export default function Cook() {
       );
 
       await setDoc(logRef, logData);
+      setCachedData("daily_log_" + targetDate, {
+        breakfast: logData.breakfast || [],
+        lunch: logData.lunch || [],
+        dinner: logData.dinner || [],
+        snacks: logData.snacks || [],
+      });
+      clearCachedData("progress_7_days_v2");
 
       // Handle Pantry Deductions & Low-Stock Alerts
       let deductedSummary = "";
@@ -780,29 +842,35 @@ export default function Cook() {
                     const isAnySelected = selectedMethods.includes("any");
                     const isActive = isDirectlySelected || isAnySelected;
                     return (
-                      <button
+                      <div
                         key={gear}
-                        type="button"
-                        onClick={() => toggleMethod(gear)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-all flex items-center gap-1 ${
                           isDirectlySelected
                             ? "bg-orange-500/15 border-orange-500/40 text-orange-200"
                             : isAnySelected
                             ? "bg-orange-500/10 border-orange-500/25 text-orange-300/80 hover:bg-orange-500/20"
                             : "bg-white/[0.02] text-white/50 border-white/[0.06] hover:text-white"
                         }`}
-                        title={isAnySelected ? `Auto-included in 'Any' (click to isolate)` : `Click to select`}
                       >
-                        <span>{gear}</span>
-                        {isActive && <Check className="w-3 h-3 text-orange-400 stroke-[3]" />}
-                        <span
+                        <button
+                          type="button"
+                          onClick={() => toggleMethod(gear)}
+                          title={isAnySelected ? `Auto-included in 'Any' (click to isolate)` : `Click to select`}
+                          className="flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>{gear}</span>
+                          {isActive && <Check className="w-3 h-3 text-orange-400 stroke-[3]" />}
+                        </button>
+                        <button
+                          type="button"
                           onClick={(e) => handleRemoveCustomGear(gear, e)}
-                          className="ml-1 text-white/30 hover:text-rose-400 transition-colors p-0.5"
+                          className="ml-0.5 text-white/35 hover:text-rose-400 transition-colors p-0.5 cursor-pointer"
                           title="Remove custom gear"
+                          aria-label={`Remove ${gear}`}
                         >
                           <X className="w-3 h-3" />
-                        </span>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -874,7 +942,7 @@ export default function Cook() {
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-white flex items-center gap-1.5">
                     <span>Auto-deduct Pantry</span>
-                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
                       autoDeductPantry ? "bg-emerald-500/15 text-emerald-400" : "bg-white/[0.06] text-white/40"
                     }`}>
                       {autoDeductPantry ? "ENABLED" : "OFF"}
@@ -985,46 +1053,127 @@ export default function Cook() {
             )}
           </div>
 
-          {/* Subheader info & Mobile Stepper */}
-          <div className="flex items-center justify-between text-xs text-white/40 pb-1 pt-0.5">
-            <span className="truncate text-[11px] sm:text-xs">
+          {/* Subheader info + Target Meal Slot + Mobile Stepper */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-white/45 pb-1 pt-0.5">
+            <span className="text-[11px] sm:text-xs leading-snug line-clamp-2 sm:line-clamp-none">
               {activeRecipeTab === "generated"
                 ? `Tailored for ${selectedSkill.toUpperCase()} skill • ${selectedMethods.includes("any") ? "All hostel equipment" : selectedMethods.join(", ")}`
                 : "Your bookmarked hostel meals"}
             </span>
 
-            {/* Mobile Carousel Stepper & Indicators */}
-            {(activeRecipeTab === "generated" ? recipes : savedRecipes).length > 1 && (
-              <div className="flex md:hidden items-center gap-2 shrink-0 ml-2">
-                <span className="text-[11px] font-bold text-orange-400">
-                  {activeMobileCardIndex + 1} of {(activeRecipeTab === "generated" ? recipes : savedRecipes).length}
-                </span>
-                <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-xl p-0.5">
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+              {/* Target Date Selector */}
+              <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5">
+                {(["today", "yesterday"] as const).map(dKey => (
                   <button
+                    key={dKey}
                     type="button"
-                    onClick={() => scrollToRecipeIndex(Math.max(0, activeMobileCardIndex - 1))}
-                    disabled={activeMobileCardIndex === 0}
-                    className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
-                    aria-label="Previous recipe"
+                    onClick={() => setLogDateChoice(dKey)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold capitalize transition-all cursor-pointer ${
+                      logDateChoice === dKey
+                        ? "bg-white text-black"
+                        : "text-white/50 hover:text-white"
+                    }`}
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" />
+                    {dKey}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const maxIdx = (activeRecipeTab === "generated" ? recipes : savedRecipes).length - 1;
-                      scrollToRecipeIndex(Math.min(maxIdx, activeMobileCardIndex + 1));
-                    }}
-                    disabled={activeMobileCardIndex >= (activeRecipeTab === "generated" ? recipes : savedRecipes).length - 1}
-                    className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
-                    aria-label="Next recipe"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                ))}
               </div>
-            )}
+
+              {/* Target Meal Slot Selector */}
+              <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5">
+                {(["auto", "breakfast", "lunch", "snacks", "dinner"] as const).map(slot => (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setLogSlotChoice(slot)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold capitalize transition-all cursor-pointer ${
+                      logSlotChoice === slot
+                        ? "bg-white text-black"
+                        : "text-white/50 hover:text-white"
+                    }`}
+                  >
+                    {slot === "breakfast" ? "B'fast" : slot}
+                  </button>
+                ))}
+              </div>
+
+              {/* Mobile Carousel Stepper & Indicators */}
+              {(activeRecipeTab === "generated" ? recipes : savedRecipes).length > 1 && (
+                <div className="flex md:hidden items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-bold text-orange-400">
+                    {activeMobileCardIndex + 1}/{(activeRecipeTab === "generated" ? recipes : savedRecipes).length}
+                  </span>
+                  <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-xl p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => scrollToRecipeIndex(Math.max(0, activeMobileCardIndex - 1))}
+                      disabled={activeMobileCardIndex === 0}
+                      className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
+                      aria-label="Previous recipe"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const maxIdx = (activeRecipeTab === "generated" ? recipes : savedRecipes).length - 1;
+                        scrollToRecipeIndex(Math.min(maxIdx, activeMobileCardIndex + 1));
+                      }}
+                      disabled={activeMobileCardIndex >= (activeRecipeTab === "generated" ? recipes : savedRecipes).length - 1}
+                      className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
+                      aria-label="Next recipe"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
+
+          {/* Restock Alert Banner (surfaced prominently above recipe cards when triggered!) */}
+          {restockAlertItems && restockAlertItems.length > 0 && (
+            <div className="rounded-2xl sm:rounded-3xl bg-amber-500/[0.08] border border-amber-500/20 p-4 shadow-xl animate-in fade-in slide-in-from-top-2 duration-300">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 mt-0.5">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-white tracking-tight flex items-center gap-2">
+                      <span>Pantry Restock Alert</span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        {restockAlertItems.length} low
+                      </span>
+                    </h3>
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {restockAlertItems.map(item => (
+                        <span
+                          key={item.id}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1 ${
+                            item.quantity <= 0
+                              ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                              : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                          }`}
+                        >
+                          <span>{item.name} ({item.quantity <= 0 ? "Out" : `${item.quantity} ${item.unit}`})</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddLowStockToGroceries}
+                  disabled={addingToGroceries || addedToGroceries}
+                  className="px-4 py-2 rounded-full bg-white text-black text-xs font-bold uppercase tracking-wider hover:bg-white/90 disabled:opacity-60 transition-all shrink-0 self-end sm:self-center flex items-center gap-1.5"
+                >
+                  {addedToGroceries ? <><Check className="w-3.5 h-3.5 text-emerald-600" /><span>Added to Groceries</span></> : addingToGroceries ? <span>Adding...</span> : <><ShoppingCart className="w-3.5 h-3.5" /><span>Add to Groceries</span></>}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* If Saved tab is selected but empty */}
           {activeRecipeTab === "saved" && savedRecipes.length === 0 && (
@@ -1077,7 +1226,7 @@ export default function Cook() {
                     key={recipe.id}
                     data-recipe-card
                     id={`recipe-card-${recipe.id}`}
-                    className="w-[88vw] max-w-[360px] sm:w-[70vw] md:w-auto md:max-w-none shrink-0 snap-center rounded-3xl bg-[#121418] border border-white/[0.06] p-4 sm:p-5 flex flex-col justify-between hover:border-white/15 transition-all shadow-xl"
+                    className="w-[84vw] max-w-[350px] sm:w-[70vw] md:w-auto md:max-w-none shrink-0 snap-center rounded-3xl bg-[#121418] border border-white/[0.06] p-4 sm:p-5 flex flex-col justify-between hover:border-white/15 transition-all shadow-xl"
                   >
                     <div>
                       {/* Header: Badge Pills + Save for Later Button */}
@@ -1159,7 +1308,7 @@ export default function Cook() {
                             <li key={idx} className="flex items-center justify-between gap-2 py-0.5 border-b border-white/[0.02] last:border-0">
                               <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                 <span className="text-orange-400 font-bold shrink-0">•</span>
-                                <span className="text-xs text-white/80 font-medium leading-tight truncate">{imp.ingredientStr}</span>
+                                <span className="text-xs text-white/80 font-medium leading-tight break-words">{imp.ingredientStr}</span>
                               </div>
                               {imp.matchedItem ? (
                                 imp.willDeplete ? (
@@ -1209,9 +1358,9 @@ export default function Cook() {
                     {/* Log Meal Button */}
                     <div className="pt-3 border-t border-white/[0.06]">
                       {loggedStatus[recipe.id] ? (
-                        <div className="w-full py-2.5 px-3 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-bold text-xs flex items-center justify-center gap-1.5 text-center">
+                        <div className="w-full py-2.5 px-3 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-bold text-xs flex items-center justify-center gap-1.5 text-center leading-tight">
                           <Check className="w-3.5 h-3.5 stroke-[3] shrink-0" />
-                          <span className="truncate">{loggedStatus[recipe.id]}</span>
+                          <span>{loggedStatus[recipe.id]}</span>
                         </div>
                       ) : (
                         <button
@@ -1227,7 +1376,9 @@ export default function Cook() {
                           ) : (
                             <>
                               <BookOpen className="w-3.5 h-3.5" />
-                              <span>Log to Today's Meals</span>
+                              <span>
+                                Log to {logDateChoice === "yesterday" ? "Yesterday" : "Today"} &middot; {logSlotChoice === "auto" ? "Auto Slot" : logSlotChoice.charAt(0).toUpperCase() + logSlotChoice.slice(1)}
+                              </span>
                             </>
                           )}
                         </button>
@@ -1241,83 +1392,25 @@ export default function Cook() {
               <div className="w-1 shrink-0 md:hidden pointer-events-none" />
             </div>
           )}
-        </div>
-      )}
-          {/* Restock Alert Banner */}
-          {restockAlertItems && restockAlertItems.length > 0 && (
-            <div className="rounded-3xl bg-amber-500/[0.08] border border-amber-500/20 p-5 mt-4 shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-300">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 mt-0.5">
-                    <AlertTriangle className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white tracking-tight flex items-center gap-2">
-                      <span>Pantry Restock Alert</span>
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                        {restockAlertItems.length} item{restockAlertItems.length > 1 ? "s" : ""} low
-                      </span>
-                    </h3>
-                    <p className="text-xs text-white/50 mt-1">
-                      Cooking your meal left these essentials low or depleted:
-                    </p>
-                    <div className="flex flex-wrap gap-2 mt-2">
-                      {restockAlertItems.map(item => (
-                        <span
-                          key={item.id}
-                          className={`px-2.5 py-1 rounded-xl text-xs font-semibold border flex items-center gap-1.5 ${
-                            item.quantity <= 0
-                              ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
-                              : "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                          }`}
-                        >
-                          <span>{item.name}</span>
-                          <span className="text-[10px] opacity-75">
-                            ({item.quantity} {item.unit} left • {item.quantity <= 0 ? "Depleted" : "Low"})
-                          </span>
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                  {addedToGroceries ? (
-                    <div className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Added to Groceries</span>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={handleAddLowStockToGroceries}
-                      disabled={addingToGroceries}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-black font-bold text-xs uppercase tracking-wider hover:bg-white/90 active:scale-[0.98] transition-all shadow-md disabled:opacity-40"
-                    >
-                      {addingToGroceries ? (
-                        <>
-                          <div className="w-3 h-3 rounded-full border-2 border-black/30 border-t-black animate-spin" />
-                          <span>Adding...</span>
-                        </>
-                      ) : (
-                        <>
-                          <ShoppingCart className="w-3.5 h-3.5" />
-                          <span>Add to Grocery List</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-
-                  <Link
-                    to="/app/groceries"
-                    className="p-2.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/60 hover:text-white hover:bg-white/[0.08] transition-all"
-                    title="View Groceries"
-                  >
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
-                </div>
-              </div>
+          {/* Mobile Carousel Swipe Indicators */}
+          {(activeRecipeTab === "generated" ? recipes : savedRecipes).length > 1 && (
+            <div className="flex md:hidden items-center justify-center gap-1.5 pt-1 pb-2">
+              {(activeRecipeTab === "generated" ? recipes : savedRecipes).map((r, idx) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => scrollToRecipeIndex(idx)}
+                  aria-label={`View recipe ${idx + 1}`}
+                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                    idx === activeMobileCardIndex ? "w-5 bg-orange-400" : "w-1.5 bg-white/25 hover:bg-white/40"
+                  }`}
+                />
+              ))}
             </div>
           )}
+        </div>
+      )}
 
       {/* Step-by-Step Cooking Mode Modal */}
       {activeCookingRecipe && (

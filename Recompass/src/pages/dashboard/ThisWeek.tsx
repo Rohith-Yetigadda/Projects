@@ -78,7 +78,11 @@ export default function ThisWeek() {
   );
 
   const sortedMenu = [...menu.extractedData].sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day));
-  const dayPlan = sortedMenu[selectedDay] || sortedMenu[0];
+  const selectedDayName = DAYS[selectedDay] || "";
+  const dayPlan =
+    sortedMenu.find(d => d.day.toLowerCase() === selectedDayName.toLowerCase()) ||
+    sortedMenu[selectedDay] ||
+    sortedMenu[0];
 
   return (
     <div className="max-w-3xl mx-auto space-y-5 w-full min-w-0 pb-2 sm:pb-4 animate-in fade-in duration-500">

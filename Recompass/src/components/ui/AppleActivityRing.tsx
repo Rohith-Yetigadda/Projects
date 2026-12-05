@@ -169,7 +169,7 @@ export function AppleActivityRing({
   return (
     <div
       className={`relative flex items-center justify-center select-none ${className}`}
-      style={{ width: size, height: size }}
+      style={/\bw-/.test(className) ? undefined : { width: size, height: size }}
     >
       <svg
         viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}

@@ -6,6 +6,8 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { X, Check, Loader2, ImagePlus, ChevronRight, Plus, FileText, Sparkles, Coffee, Sun, Moon } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { clearCachedData } from "@/lib/dataCache";
+import { getLocalDateStr } from "@/lib/dateUtils";
 
 type MealPlan = {
   day: string;
@@ -33,7 +35,45 @@ function cleanFoodName(raw: string): string {
     .trim();
 }
 
-const DAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const compressMenuImage = (file: File): Promise<{ preview: string; base64: string; mimeType: string }> => {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        resolve({ preview: dataUrl, base64: dataUrl.split(",")[1], mimeType: "image/jpeg" });
+      } else {
+        const reader = new FileReader();
+        reader.onload = ev => {
+          const url = (ev.target?.result as string) || "";
+          resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type });
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const url = (ev.target?.result as string) || "";
+        resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type });
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    };
+    img.src = objectUrl;
+  });
+};
 
 export default function MenuUpload() {
   const { currentUser } = useAuth();
@@ -51,7 +91,7 @@ export default function MenuUpload() {
     if (!selected) return;
     setError("");
 
-    Array.from(selected).forEach(file => {
+    Array.from(selected).forEach(async file => {
       const isPdf = file.type === "application/pdf";
       const isImage = file.type.startsWith("image/");
       if (!isPdf && !isImage) {
@@ -59,19 +99,34 @@ export default function MenuUpload() {
         return;
       }
 
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const dataUrl = ev.target?.result as string;
-        const base64 = dataUrl.split(",")[1];
-        setFiles(prev => [...prev, {
-          preview: isPdf ? "" : dataUrl,
-          base64,
-          mimeType: file.type,
-          name: file.name,
-          isPdf,
-        }]);
-      };
-      reader.readAsDataURL(file);
+      if (isPdf) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const dataUrl = ev.target?.result as string;
+          const base64 = dataUrl.split(",")[1];
+          setFiles(prev => [...prev, {
+            preview: "",
+            base64,
+            mimeType: file.type,
+            name: file.name,
+            isPdf: true,
+          }]);
+        };
+        reader.readAsDataURL(file);
+      } else {
+        try {
+          const compressed = await compressMenuImage(file);
+          setFiles(prev => [...prev, {
+            preview: compressed.preview,
+            base64: compressed.base64,
+            mimeType: compressed.mimeType,
+            name: file.name,
+            isPdf: false,
+          }]);
+        } catch {
+          setError("Could not read selected image file.");
+        }
+      }
     });
 
     e.target.value = "";
@@ -131,31 +186,44 @@ export default function MenuUpload() {
   };
 
   const handleItemChange = (dayIndex: number, meal: "breakfast" | "lunch" | "dinner", itemIndex: number, value: string) => {
-    if (!extractedMenu) return;
-    const newMenu = [...extractedMenu];
-    newMenu[dayIndex][meal][itemIndex] = value;
-    setExtractedMenu(newMenu);
+    setExtractedMenu(prev => {
+      if (!prev) return prev;
+      return prev.map((dayPlan, idx) =>
+        idx === dayIndex
+          ? {
+              ...dayPlan,
+              [meal]: dayPlan[meal].map((v, i) => (i === itemIndex ? value : v)),
+            }
+          : dayPlan
+      );
+    });
   };
 
   const handleAddItem = (dayIndex: number, meal: "breakfast" | "lunch" | "dinner") => {
-    if (!extractedMenu) return;
-    const newMenu = [...extractedMenu];
-    newMenu[dayIndex][meal].push("");
-    setExtractedMenu(newMenu);
+    setExtractedMenu(prev => {
+      if (!prev) return prev;
+      return prev.map((dayPlan, idx) =>
+        idx === dayIndex ? { ...dayPlan, [meal]: [...dayPlan[meal], ""] } : dayPlan
+      );
+    });
   };
 
   const handleRemoveItem = (dayIndex: number, meal: "breakfast" | "lunch" | "dinner", itemIndex: number) => {
-    if (!extractedMenu) return;
-    const newMenu = [...extractedMenu];
-    newMenu[dayIndex][meal].splice(itemIndex, 1);
-    setExtractedMenu(newMenu);
+    setExtractedMenu(prev => {
+      if (!prev) return prev;
+      return prev.map((dayPlan, idx) =>
+        idx === dayIndex
+          ? { ...dayPlan, [meal]: dayPlan[meal].filter((_, i) => i !== itemIndex) }
+          : dayPlan
+      );
+    });
   };
 
   const confirmMenu = async () => {
     if (!currentUser || !extractedMenu) return;
     setIsExtracting(true);
     try {
-      const menuId = new Date().toISOString().split("T")[0];
+      const menuId = getLocalDateStr();
       const finalized = extractedMenu.map(d => ({
         day: d.day,
         breakfast: d.breakfast.map(cleanFoodName).filter(Boolean),
@@ -176,6 +244,12 @@ export default function MenuUpload() {
         portionProfiles: {},
       });
 
+      clearCachedData("saved_mess_menu");
+      clearCachedData("weekly_menu_all");
+      finalized.forEach(d => {
+        if (d.day) clearCachedData("weekly_menu_" + d.day);
+      });
+
       // Background pre-classification: does not block user navigation
       if (allUniqueDishes.length > 0) {
         fetch("/api/compass", {
@@ -188,7 +262,8 @@ export default function MenuUpload() {
             if (pData && typeof pData === "object" && !pData.error) {
               for (const name in pData) {
                 const clean = cleanFoodName(name).toLowerCase();
-                try { localStorage.setItem("recompass_portion_v5_" + clean, JSON.stringify(pData[name])); } catch {}
+                const normalized = { ...pData[name], cleanName: cleanFoodName(name) };
+                try { localStorage.setItem("recompass_portion_v5_" + clean, JSON.stringify(normalized)); } catch {}
               }
               setDoc(doc(db, "users", currentUser.uid, "menus", menuId), { portionProfiles: pData }, { merge: true }).catch(() => {});
             }
@@ -223,34 +298,21 @@ export default function MenuUpload() {
             </p>
           </div>
 
-          {/* Header Action Buttons */}
-          <div className="flex items-center gap-2.5 shrink-0 self-start sm:self-auto">
-            <Button
-              variant="ghost"
-              onClick={() => setExtractedMenu(null)}
-              className="text-white/60 hover:text-white hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-4 h-10 border border-white/[0.08] transition-all"
-            >
-              Start Over
-            </Button>
-            <Button
-              onClick={confirmMenu}
-              disabled={isExtracting}
-              className="bg-white text-black font-bold text-xs uppercase tracking-wider rounded-full px-5 h-10 hover:bg-neutral-200 active:scale-[0.98] transition-all shadow-md"
-            >
-              {isExtracting ? (
-                <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Saving...</>
-              ) : (
-                <><Check className="w-4 h-4 mr-1.5 text-emerald-600 stroke-[3]" /> Confirm Menu</>
-              )}
-            </Button>
-          </div>
+          {/* Header Action Button (Single primary confirm remains in bottom bar to avoid clutter) */}
+          <button
+            type="button"
+            onClick={() => setExtractedMenu(null)}
+            className="text-white/60 hover:text-white bg-white/[0.03] hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-4 h-9 border border-white/[0.08] transition-all self-start sm:self-auto shrink-0 cursor-pointer"
+          >
+            Start Over
+          </button>
         </header>
 
         {/* Day Selector Pill Tabs to drastically reduce mobile scrolling */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
           {extractedMenu.map((plan, idx) => {
             const isSelected = selectedDayIndex === idx;
-            const shortName = DAYS_SHORT[idx] || plan.day.slice(0, 3);
+            const shortName = (plan.day || "Day").slice(0, 3);
             return (
               <button
                 key={plan.day + idx}
@@ -286,7 +348,7 @@ export default function MenuUpload() {
               <div className="flex items-center justify-between border-b border-white/[0.06] pb-4">
                 <h2 className="text-base font-extrabold text-white tracking-tight">{plan.day}</h2>
                 <span className="text-[10px] font-bold text-white/40 uppercase tracking-widest">
-                  {plan.breakfast.length + plan.lunch.length + plan.dinner.length} items logged
+                  {plan.breakfast.length + plan.lunch.length + plan.dinner.length} items
                 </span>
               </div>
 

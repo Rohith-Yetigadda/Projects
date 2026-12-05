@@ -4,7 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/firebase/config";
 import { doc, getDoc, collection, query, orderBy, limit, getDocs, setDoc } from "firebase/firestore";
 import { Compass, ArrowRight, Sparkles, ChefHat, Check, Zap, Coffee, Sun, Moon } from "lucide-react";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
+import { getCachedData, setCachedData, clearCachedData } from "@/lib/dataCache";
 import { getLocalDateStr, getCurrentUpcomingMeal } from "@/lib/dateUtils";
 import { cleanFoodName } from "./DailyLog";
 import {
@@ -45,6 +45,10 @@ export default function Home() {
 
   const [todayLog, setTodayLog] = useState<DayLog>(cachedLog || { breakfast: [], lunch: [], dinner: [], snacks: [] });
   const [todayMenu, setTodayMenu] = useState<MealPlan | null>(cachedMenu || null);
+  const [pantrySummary, setPantrySummary] = useState<string[]>(() => {
+    const p = getCachedData<any[]>("pantry_items") || [];
+    return p.filter(i => (Number(i?.quantity) || 0) > 0).map(i => `${i.name} (${i.quantity} ${i.unit})`);
+  });
   const [loading, setLoading] = useState(!cachedLog);
 
   // Compass AI Guidance State
@@ -62,9 +66,10 @@ export default function Home() {
     let isMounted = true;
     (async () => {
       try {
-        const [logSnap, menuSnap] = await Promise.all([
+        const [logSnap, menuSnap, pantrySnap] = await Promise.all([
           getDoc(doc(db, "users", currentUser.uid, "logs", today)),
           getDocs(query(collection(db, "users", currentUser.uid, "menus"), orderBy("uploadedAt", "desc"), limit(1))),
+          getDoc(doc(db, "users", currentUser.uid, "pantry", "current")),
         ]);
         if (!isMounted) return;
         if (logSnap.exists()) {
@@ -77,6 +82,11 @@ export default function Home() {
           const selected = extracted.find(d => d.day === dayName) || extracted[0] || null;
           setTodayMenu(selected);
           if (selected) setCachedData("weekly_menu_" + dayName, selected);
+        }
+        if (pantrySnap.exists()) {
+          const items = pantrySnap.data()?.items || [];
+          setCachedData("pantry_items", items);
+          setPantrySummary(items.filter((i: any) => (Number(i?.quantity) || 0) > 0).map((i: any) => `${i.name} (${i.quantity} ${i.unit})`));
         }
       } catch (e) {
         console.error(e);
@@ -152,7 +162,7 @@ export default function Home() {
   // Dynamic Compass AI Guidance Ingestion
   useEffect(() => {
     if (!currentUser || loading) return;
-    const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}`;
+    const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}_${userProfile?.diet || "any"}`;
     const cached = sessionStorage.getItem(cacheKey);
     if (cached) {
       try {
@@ -183,7 +193,9 @@ export default function Home() {
           currentMeal,
           menuItems: currentMealItems,
           remaining,
-          goal: userProfile?.goal || "maintain"
+          goal: userProfile?.goal || "maintain",
+          diet: userProfile?.diet || "eggetarian",
+          pantryItems: pantrySummary.slice(0, 20),
         }
       })
     })
@@ -215,7 +227,7 @@ export default function Home() {
       });
 
     return () => { isMounted = false; };
-  }, [currentUser, today, currentMeal, currentMealItems.length, logged.calories, loading, userProfile?.goal]);
+  }, [currentUser, today, currentMeal, currentMealItems.length, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary.length]);
 
   // Quick 1-tap combo log
   const handleLogSuggestedCombo = async () => {
@@ -246,6 +258,7 @@ export default function Home() {
 
       setTodayLog(updatedLog);
       setCachedData("daily_log_" + today, updatedLog);
+      clearCachedData("progress_7_days_v2");
       await setDoc(doc(db, "users", currentUser.uid, "logs", today), updatedLog, { merge: true });
       setComboLogged(true);
       setTimeout(() => setComboLogged(false), 3000);
@@ -446,10 +459,10 @@ export default function Home() {
                       <span className="text-sm font-bold text-white">{item.current}</span>
                       <span className="text-xs text-white/40"> / {item.target}{item.unit}</span>
                     </div>
-                    <span className={`text-xs font-bold px-2.5 py-1 rounded-lg min-w-[80px] flex items-center justify-center gap-1.5 ${cue.colorClasses}`}>
-                      <span className="text-sm font-sans">{cue.arrow}</span>
+                    <span className={`text-[11px] sm:text-xs font-bold px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${cue.colorClasses}`}>
+                      <span className="text-xs sm:text-sm font-sans">{cue.arrow}</span>
                       <span>{cue.pct}%</span>
-                      <span className="font-sans font-semibold text-[10px] uppercase tracking-wider opacity-90 ml-0.5">{cue.label}</span>
+                      <span className="font-sans font-semibold text-[10px] uppercase tracking-wider opacity-90 ml-0.5 hidden sm:inline">{cue.label}</span>
                     </span>
                   </div>
                 </div>

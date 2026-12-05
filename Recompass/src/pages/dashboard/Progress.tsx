@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/firebase/config";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc } from "firebase/firestore";
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, Cell
 } from "recharts";
-import { TrendingUp, Activity, Flame, Sparkles, CheckCircle2 } from "lucide-react";
+import { TrendingUp, Activity, Flame, Sparkles, CheckCircle2, Pencil, Scale, Check } from "lucide-react";
 import { getCachedData, setCachedData } from "@/lib/dataCache";
 import { getLocalDateStr } from "@/lib/dateUtils";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
@@ -28,16 +29,27 @@ export type DailyProgressItem = {
   rings: RingData[];
 };
 
+export type WeightEntry = {
+  date: string;
+  label: string;
+  weight: number;
+};
+
 export default function Progress() {
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, refreshProfile } = useAuth();
   const cachedProgress = getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>("progress_7_days_v2");
+  const cachedWeights = getCachedData<WeightEntry[]>("weight_history_v1");
   const [loading, setLoading] = useState(!cachedProgress);
   const [chartData, setChartData] = useState<DailyProgressItem[]>(cachedProgress?.chartData || []);
   const [targetCalories, setTargetCalories] = useState(cachedProgress?.targetCals || 2000);
   const [targetProtein, setTargetProtein] = useState(cachedProgress?.targetPro || 120);
   const [stats, setStats] = useState(cachedProgress?.stats || { avgCals: 0, avgPro: 0, activeDays: 0 });
-  const [chartTab, setChartTab] = useState<"calories" | "protein">("calories");
+  const [chartTab, setChartTab] = useState<"calories" | "protein" | "weight">("calories");
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
+  const [weightHistory, setWeightHistory] = useState<WeightEntry[]>(cachedWeights || []);
+  const [weightInput, setWeightInput] = useState<string>(() => (userProfile?.weight ? String(userProfile.weight) : ""));
+  const [savingWeight, setSavingWeight] = useState(false);
+  const [weightSaved, setWeightSaved] = useState(false);
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
   const [isTooltipDismissed, setIsTooltipDismissed] = useState(false);
@@ -85,12 +97,35 @@ export default function Progress() {
           dateItems.push({ dateStr, displayDate, dayName });
         }
 
-        // Fetch all 7 days in PARALLEL via Promise.all
-        const snapshots = await Promise.all(
-          dateItems.map(item => getDoc(doc(db, "users", currentUser.uid, "logs", item.dateStr)))
-        );
+        // Fetch all 7 days + weight history in PARALLEL
+        const [weightSnap, ...snapshots] = await Promise.all([
+          getDoc(doc(db, "users", currentUser.uid, "weights", "history")),
+          ...dateItems.map(item => getDoc(doc(db, "users", currentUser.uid, "logs", item.dateStr))),
+        ]);
 
         if (!isMounted) return;
+
+        if (weightSnap.exists() && Array.isArray(weightSnap.data()?.entries)) {
+          const parsedWeights: WeightEntry[] = (weightSnap.data().entries as any[])
+            .filter(w => w?.date && typeof w?.weight === "number")
+            .sort((a, b) => a.date.localeCompare(b.date))
+            .slice(-14)
+            .map(w => ({
+              date: w.date,
+              label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+              weight: Number(w.weight),
+            }));
+          setWeightHistory(parsedWeights);
+          setCachedData("weight_history_v1", parsedWeights);
+          if (parsedWeights.length > 0) {
+            setWeightInput(prev => prev || String(parsedWeights[parsedWeights.length - 1].weight));
+          }
+        } else if (userProfile?.weight) {
+          const parsed = parseFloat(String(userProfile.weight));
+          if (!isNaN(parsed) && parsed >= 30) {
+            setWeightInput(prev => prev || String(parsed));
+          }
+        }
 
         let totalCals = 0;
         let totalPro = 0;
@@ -248,6 +283,46 @@ export default function Progress() {
     return () => { isMounted = false; };
   }, [currentUser, userProfile]);
 
+  const handleLogWeight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || savingWeight) return;
+    const val = parseFloat(weightInput);
+    if (isNaN(val) || val < 30 || val > 220) return;
+
+    setSavingWeight(true);
+    setWeightSaved(false);
+    try {
+      const todayDate = getLocalDateStr();
+      const todayLabel = new Date(todayDate + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const rounded = Math.round(val * 10) / 10;
+
+      const filtered = weightHistory.filter(w => w.date !== todayDate);
+      const nextEntries = [...filtered, { date: todayDate, label: todayLabel, weight: rounded }]
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .slice(-30);
+
+      await Promise.all([
+        setDoc(doc(db, "users", currentUser.uid, "weights", "history"), {
+          entries: nextEntries.map(({ date, weight }) => ({ date, weight })),
+          lastUpdated: new Date().toISOString(),
+        }, { merge: true }),
+        setDoc(doc(db, "users", currentUser.uid, "profile", "main"), {
+          weight: rounded,
+        }, { merge: true }),
+      ]);
+
+      setWeightHistory(nextEntries);
+      setCachedData("weight_history_v1", nextEntries);
+      await refreshProfile();
+      setWeightSaved(true);
+      setTimeout(() => setWeightSaved(false), 2500);
+    } catch (err) {
+      console.error("Failed to save weight entry:", err);
+    } finally {
+      setSavingWeight(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center min-h-[50vh]">
@@ -256,45 +331,75 @@ export default function Progress() {
     );
   }
 
-  const calDiff = stats.avgCals - targetCalories;
-  const calPercent = Math.round((stats.avgCals / targetCalories) * 100);
+  const hasLoggedDays = stats.activeDays > 0;
+  const calDiff = hasLoggedDays ? stats.avgCals - targetCalories : 0;
+  const calPercent = hasLoggedDays ? Math.round((stats.avgCals / Math.max(1, targetCalories)) * 100) : 0;
+  const latestWeight = weightHistory.length > 0
+    ? weightHistory[weightHistory.length - 1].weight
+    : (parseFloat(String(userProfile?.weight || 0)) || null);
+  const weightDelta = weightHistory.length >= 2
+    ? Math.round((weightHistory[weightHistory.length - 1].weight - weightHistory[0].weight) * 10) / 10
+    : null;
 
   return (
-    <div className="w-full max-w-5xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in duration-500 pb-2 sm:pb-4">
+    <div className="w-full max-w-5xl mx-auto space-y-5 sm:space-y-7 animate-in fade-in duration-500 pb-2 sm:pb-4">
       
-      {/* Editorial Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      {/* Editorial Header & Quick Weight Check-In */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-white/50 mb-2">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-white/50 mb-1.5">
             <Sparkles className="w-3 h-3 text-emerald-400" />
-            <span>Macro Trends</span>
+            <span>Macro &amp; Body Trends</span>
           </div>
           <h1 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white tracking-tightest font-sans">
             Weekly Performance
           </h1>
-          <p className="text-xs sm:text-sm font-normal text-white/45 mt-1">
-            7-day metabolic intake and Apple Activity rings cadence.
+          <p className="text-xs sm:text-sm font-normal text-white/45 mt-0.5">
+            7-day metabolic intake, Activity rings, and bodyweight trajectory.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          <div className="px-3.5 py-1.5 rounded-full bg-[#121418] border border-white/[0.08] text-xs font-semibold text-white/70">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <form onSubmit={handleLogWeight} className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#121418] border border-white/[0.08]">
+            <Scale className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <input
+              type="number"
+              step="0.1"
+              min="30"
+              max="220"
+              value={weightInput}
+              onChange={(e) => setWeightInput(e.target.value)}
+              placeholder={latestWeight ? String(latestWeight) : "70.0"}
+              aria-label="Log bodyweight in kg"
+              className="w-12 bg-transparent text-xs font-bold text-white text-center focus:outline-none tabular-nums"
+            />
+            <span className="text-[10px] text-white/40 font-semibold">kg</span>
+            <button
+              type="submit"
+              disabled={savingWeight || !weightInput}
+              className="px-2.5 py-1 rounded-full bg-white text-black text-[10px] font-bold uppercase tracking-wider hover:bg-white/90 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+            >
+              {weightSaved ? <Check className="w-3 h-3 text-emerald-600 stroke-[3]" /> : null}
+              <span>{weightSaved ? "Logged" : savingWeight ? "..." : "Log"}</span>
+            </button>
+          </form>
+          <div className="px-3 py-1.5 rounded-full bg-[#121418] border border-white/[0.08] text-[11px] sm:text-xs font-semibold text-white/70">
             Target: <span className="text-white font-sans font-bold">{targetCalories}</span> kcal &middot; <span className="text-orange-400 font-bold">{targetProtein}g</span> P
           </div>
         </div>
       </div>
 
       {/* Apple Health 7-Day Activity Ring Streak Strip */}
-      <div className="rounded-3xl bg-[#121418] border border-white/[0.08] p-4 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between mb-4 border-b border-white/[0.06] pb-3">
+      <div className="rounded-3xl bg-[#121418] border border-white/[0.08] p-3.5 sm:p-6 shadow-xl">
+        <div className="flex items-center justify-between mb-3 sm:mb-4 border-b border-white/[0.06] pb-2.5 sm:pb-3">
           <div className="flex items-center gap-2">
             <Flame className="w-4 h-4 text-rose-500" />
-            <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider">7-Day Move & Macro Rings</h2>
+            <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider">7-Day Rings</h2>
           </div>
-          <span className="text-[10px] text-white/40 font-mono font-medium">Tap any day for details</span>
+          <span className="text-[10px] text-white/40 font-mono font-medium">Tap a day</span>
         </div>
 
-        {/* 7-Day Ring Bar */}
+        {/* 7-Day Ring Bar (scales down smoothly on 360px phones -> zero overflow!) */}
         <div className="grid grid-cols-7 gap-1 sm:gap-2">
           {chartData.map((d, idx) => {
             const isSelected = selectedDayIdx === idx;
@@ -303,31 +408,32 @@ export default function Progress() {
               <button
                 key={d.dateStr}
                 onClick={() => setSelectedDayIdx(isSelected ? null : idx)}
-                className={`flex flex-col items-center justify-between p-2 sm:p-3 rounded-2xl transition-all cursor-pointer ${
+                className={`flex flex-col items-center justify-between px-1 py-1.5 sm:p-3 rounded-xl sm:rounded-2xl transition-all cursor-pointer min-w-0 ${
                   isSelected
-                    ? "bg-white/[0.08] border border-white/20 shadow-lg scale-105"
+                    ? "bg-white/[0.08] border border-white/25 shadow-lg scale-[1.03]"
                     : "bg-white/[0.02] border border-white/[0.04] hover:bg-white/[0.04] hover:border-white/10"
                 }`}
               >
-                <span className={`text-[10px] sm:text-xs font-bold uppercase ${
+                <span className={`text-[9px] sm:text-xs font-bold uppercase ${
                   isSelected ? "text-white" : "text-white/45"
                 }`}>
-                  {d.dayName}
+                  {d.dayName.slice(0, 3)}
                 </span>
 
-                <div className="my-1.5 shrink-0 flex items-center justify-center">
+                <div className="my-1 sm:my-1.5 shrink-0 flex items-center justify-center">
                   <AppleActivityRing
                     rings={d.rings}
                     size={40}
-                    strokeWidth={6}
-                    ringGap={2.5}
+                    strokeWidth={8}
+                    ringGap={3}
+                    className="w-7 h-7 sm:w-10 sm:h-10"
                   />
                 </div>
 
                 <span className={`text-[9px] sm:text-[10px] font-sans tabular-nums font-bold truncate max-w-full ${
                   hasData ? (isSelected ? "text-emerald-400" : "text-white/80") : "text-white/25"
                 }`}>
-                  {hasData ? `${d.calories}` : "-"}
+                  {hasData ? `${d.calories}` : "—"}
                 </span>
               </button>
             );
@@ -350,12 +456,21 @@ export default function Progress() {
                 F: <strong className="text-emerald-400">{chartData[selectedDayIdx].fats}g</strong>
               </p>
             </div>
-            <button
-              onClick={() => setSelectedDayIdx(null)}
-              className="text-[10px] text-white/40 hover:text-white px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.06] transition-colors"
-            >
-              Close
-            </button>
+            <div className="flex items-center gap-2">
+              <Link
+                to={`/app/log?date=${chartData[selectedDayIdx].dateStr}`}
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold text-black bg-white hover:bg-white/90 px-3 py-1 rounded-full transition-colors"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{chartData[selectedDayIdx].calories > 0 ? "Edit Log" : "Log Meals"}</span>
+              </Link>
+              <button
+                onClick={() => setSelectedDayIdx(null)}
+                className="text-[10px] text-white/40 hover:text-white px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.06] transition-colors"
+              >
+                Close
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -373,21 +488,25 @@ export default function Progress() {
           <div>
             <div className="flex items-baseline gap-1">
               <span className="text-lg sm:text-2xl md:text-3xl font-extrabold font-sans tracking-tight text-white tabular-nums">
-                {stats.avgCals}
+                {hasLoggedDays ? stats.avgCals : "—"}
               </span>
-              <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium hidden xs:inline">kcal</span>
+              {hasLoggedDays && <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium hidden xs:inline">kcal</span>}
             </div>
             <div className="mt-1 sm:mt-2 flex items-center gap-1.5 flex-wrap">
               <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-sans font-bold ${
-                Math.abs(calDiff) <= 100 
+                !hasLoggedDays
+                  ? "bg-white/[0.05] text-white/40 border border-white/10"
+                  : Math.abs(calDiff) <= 100 
                   ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" 
                   : calDiff > 100 
                   ? "bg-amber-500/15 text-amber-300 border border-amber-500/30" 
                   : "bg-blue-500/15 text-blue-300 border border-blue-500/30"
               }`}>
-                {calDiff > 0 ? `+${calDiff}` : calDiff}
+                {!hasLoggedDays ? "No logs" : calDiff > 0 ? `+${calDiff}` : calDiff}
               </span>
-              <span className="text-[9px] sm:text-[10px] text-white/40 font-medium hidden sm:inline">{calPercent}% target</span>
+              {hasLoggedDays && (
+                <span className="text-[9px] sm:text-[10px] text-white/40 font-medium hidden sm:inline">{calPercent}% target</span>
+              )}
             </div>
           </div>
         </div>
@@ -403,13 +522,13 @@ export default function Progress() {
           <div>
             <div className="flex items-baseline gap-1">
               <span className="text-lg sm:text-2xl md:text-3xl font-extrabold font-sans tracking-tight text-orange-400 tabular-nums">
-                {stats.avgPro}
+                {hasLoggedDays ? stats.avgPro : "—"}
               </span>
-              <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium">g</span>
+              {hasLoggedDays && <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium">g</span>}
             </div>
             <div className="mt-1 sm:mt-2 flex items-center gap-1.5 flex-wrap">
               <span className="inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-sans font-bold bg-orange-500/15 text-orange-400 border border-orange-500/30">
-                {Math.round((stats.avgPro / Math.max(1, targetProtein)) * 100)}%
+                {hasLoggedDays ? `${Math.round((stats.avgPro / Math.max(1, targetProtein)) * 100)}%` : "No logs"}
               </span>
               <span className="text-[9px] sm:text-[10px] text-white/40 font-medium hidden sm:inline">Goal: {targetProtein}g</span>
             </div>
@@ -450,15 +569,23 @@ export default function Progress() {
         onMouseLeave={() => setIsTooltipDismissed(true)}
         className="rounded-3xl bg-[#121418] border border-white/[0.06] p-5 sm:p-7 shadow-xl"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-5">
           <div>
             <h2 className="text-base font-bold text-white tracking-tight">
-              {chartTab === "calories" ? "Calorie Intake vs Metabolic Target" : "Daily Protein Distribution"}
+              {chartTab === "calories"
+                ? "Calorie Intake vs Metabolic Target"
+                : chartTab === "protein"
+                ? "Daily Protein Distribution"
+                : "Bodyweight Trajectory"}
             </h2>
             <p className="text-xs text-white/40 mt-0.5">
               {chartTab === "calories" 
                 ? "Daily logged calories plotted against your metabolic target line" 
-                : `Tracking protein intake against daily target of ${targetProtein}g`}
+                : chartTab === "protein"
+                ? `Tracking protein intake against daily target of ${targetProtein}g`
+                : weightDelta !== null
+                ? `Latest ${latestWeight} kg (${weightDelta > 0 ? `+${weightDelta}` : weightDelta} kg across logged entries)`
+                : "Log bodyweight above to visualize your rolling progress"}
             </p>
           </div>
           
@@ -466,7 +593,7 @@ export default function Progress() {
           <div className="flex items-center p-1 rounded-2xl bg-white/[0.03] border border-white/[0.08] self-start sm:self-auto">
             <button
               onClick={() => setChartTab("calories")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                 chartTab === "calories"
                   ? "bg-white text-black font-bold shadow-md"
                   : "text-white/60 hover:text-white"
@@ -477,7 +604,7 @@ export default function Progress() {
             </button>
             <button
               onClick={() => setChartTab("protein")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                 chartTab === "protein"
                   ? "bg-white text-black font-bold shadow-md"
                   : "text-white/60 hover:text-white"
@@ -486,13 +613,24 @@ export default function Progress() {
               <Activity className="w-3.5 h-3.5" />
               <span>Protein</span>
             </button>
+            <button
+              onClick={() => setChartTab("weight")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                chartTab === "weight"
+                  ? "bg-white text-black font-bold shadow-md"
+                  : "text-white/60 hover:text-white"
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5" />
+              <span>Weight</span>
+            </button>
           </div>
         </div>
 
         {chartTab === "calories" ? (
-          <div className="h-[260px] sm:h-[300px] w-full">
+          <div className="h-[250px] sm:h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <AreaChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorCals" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="#34d399" stopOpacity={0.25}/>
@@ -501,25 +639,26 @@ export default function Progress() {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" vertical={false} />
                 <XAxis 
-                  dataKey="date" 
-                  stroke="rgba(255,255,255,0.3)" 
+                  dataKey="dayName" 
+                  stroke="rgba(255,255,255,0.35)" 
                   fontSize={11} 
                   tickLine={false} 
                   axisLine={false} 
-                  dy={10} 
+                  dy={8} 
                 />
                 <YAxis 
-                  stroke="rgba(255,255,255,0.3)" 
-                  fontSize={11} 
+                  width={40}
+                  stroke="rgba(255,255,255,0.35)" 
+                  fontSize={10} 
                   tickLine={false} 
                   axisLine={false} 
-                  dx={-5}
                 />
                 <Tooltip 
                   active={isTooltipDismissed ? false : undefined}
                   isAnimationActive={true}
                   animationDuration={250}
                   animationEasing="ease-out"
+                  labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""}
                   wrapperStyle={{ 
                     transition: "transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s ease",
                     pointerEvents: "none",
@@ -558,31 +697,32 @@ export default function Progress() {
               </AreaChart>
             </ResponsiveContainer>
           </div>
-        ) : (
-          <div className="h-[260px] sm:h-[300px] w-full">
+        ) : chartTab === "protein" ? (
+          <div className="h-[250px] sm:h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" vertical={false} />
                 <XAxis 
-                  dataKey="date" 
-                  stroke="rgba(255,255,255,0.3)" 
+                  dataKey="dayName" 
+                  stroke="rgba(255,255,255,0.35)" 
                   fontSize={11} 
                   tickLine={false} 
                   axisLine={false} 
-                  dy={10} 
+                  dy={8} 
                 />
                 <YAxis 
-                  stroke="rgba(255,255,255,0.3)" 
-                  fontSize={11} 
+                  width={36}
+                  stroke="rgba(255,255,255,0.35)" 
+                  fontSize={10} 
                   tickLine={false} 
                   axisLine={false} 
-                  dx={-5}
                 />
                 <Tooltip 
                   active={isTooltipDismissed ? false : undefined}
                   isAnimationActive={true}
                   animationDuration={250}
                   animationEasing="ease-out"
+                  labelFormatter={(_, payload) => payload?.[0]?.payload?.date || ""}
                   wrapperStyle={{ 
                     transition: "transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s ease",
                     pointerEvents: "none",
@@ -612,6 +752,66 @@ export default function Progress() {
                   })}
                 </Bar>
               </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : weightHistory.length === 0 ? (
+          <div className="h-[230px] flex flex-col items-center justify-center text-center px-4 rounded-2xl bg-white/[0.02] border border-dashed border-white/[0.08]">
+            <Scale className="w-8 h-8 text-sky-400/70 mb-2" />
+            <p className="text-sm font-bold text-white">No bodyweight check-ins yet</p>
+            <p className="text-xs text-white/45 mt-1 max-w-sm">
+              Enter your current weight in the quick log pill above to start tracking your rolling bodyweight trend and keeping metabolic targets accurate.
+            </p>
+          </div>
+        ) : (
+          <div className="h-[250px] sm:h-[300px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={weightHistory} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="colorWeight" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#38bdf8" stopOpacity={0.28}/>
+                    <stop offset="90%" stopColor="#38bdf8" stopOpacity={0.0}/>
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" vertical={false} />
+                <XAxis 
+                  dataKey="label" 
+                  stroke="rgba(255,255,255,0.35)" 
+                  fontSize={11} 
+                  tickLine={false} 
+                  axisLine={false} 
+                  dy={8} 
+                />
+                <YAxis 
+                  width={40}
+                  domain={["dataMin - 1", "dataMax + 1"]}
+                  stroke="rgba(255,255,255,0.35)" 
+                  fontSize={10} 
+                  tickLine={false} 
+                  axisLine={false} 
+                />
+                <Tooltip 
+                  active={isTooltipDismissed ? false : undefined}
+                  contentStyle={{ 
+                    backgroundColor: '#161920', 
+                    borderColor: 'rgba(255,255,255,0.1)', 
+                    borderRadius: '16px', 
+                    boxShadow: '0 20px 40px rgba(0,0,0,0.6)',
+                    padding: '12px 16px'
+                  }}
+                  itemStyle={{ color: '#38bdf8', fontSize: '12px', fontWeight: 600 }}
+                  labelStyle={{ color: 'rgba(255,255,255,0.4)', fontSize: '11px', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}
+                />
+                <Area 
+                  type="monotone" 
+                  dataKey="weight" 
+                  stroke="#38bdf8" 
+                  strokeWidth={2.5}
+                  fillOpacity={1} 
+                  fill="url(#colorWeight)" 
+                  name="Weight (kg)"
+                  activeDot={{ r: 5, fill: '#38bdf8', stroke: '#121418', strokeWidth: 2 }}
+                />
+              </AreaChart>
             </ResponsiveContainer>
           </div>
         )}

@@ -4,7 +4,7 @@ import { db, auth } from "@/lib/firebase/config";
 import { doc, setDoc } from "firebase/firestore";
 import { signOut } from "firebase/auth";
 import { useNavigate } from "react-router-dom";
-import { User, Target, Activity, LogOut, Check, Loader2, Sparkles, PieChart, Flame, Wallet, RotateCcw } from "lucide-react";
+import { User, Target, Activity, LogOut, Check, Loader2, Sparkles, PieChart, Flame, Wallet, RotateCcw, Utensils } from "lucide-react";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
@@ -14,6 +14,7 @@ export default function Profile() {
   
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [validationError, setValidationError] = useState("");
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const [activeTab, setActiveTab] = useState<"vitals" | "targets">("vitals");
   
@@ -25,6 +26,8 @@ export default function Profile() {
     gender: "male",
     activity: "moderate",
     bodyFat: "",
+    diet: "eggetarian",
+    cookingSkill: "basic",
     goal: "maintain",
     budget: "3000",
     customTargetsEnabled: false,
@@ -44,6 +47,8 @@ export default function Profile() {
         gender: userProfile.gender || "male",
         activity: userProfile.activity || "moderate",
         bodyFat: userProfile.bodyFat !== undefined && userProfile.bodyFat !== null ? String(userProfile.bodyFat) : "",
+        diet: userProfile.diet || "eggetarian",
+        cookingSkill: userProfile.cookingSkill || "basic",
         goal: userProfile.goal || "maintain",
         budget: userProfile.budget || "3000",
         customTargetsEnabled: userProfile.targetOverrides?.enabled === true || String(userProfile.targetOverrides?.enabled) === "true",
@@ -99,27 +104,60 @@ export default function Profile() {
 
   const handleSave = async () => {
     if (!auth.currentUser) return;
+    setValidationError("");
+
+    const ageNum = parseInt(data.age, 10);
+    const weightNum = parseFloat(data.weight);
+    const heightNum = parseFloat(data.height);
+    const bfNum = data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
+
+    if (isNaN(ageNum) || ageNum < 13 || ageNum > 90) {
+      setValidationError("Please enter a valid age between 13 and 90 years.");
+      return;
+    }
+    if (isNaN(weightNum) || weightNum < 30 || weightNum > 220) {
+      setValidationError("Please enter a valid weight between 30 and 220 kg.");
+      return;
+    }
+    if (isNaN(heightNum) || heightNum < 120 || heightNum > 230) {
+      setValidationError("Please enter a valid height between 120 and 230 cm.");
+      return;
+    }
+    if (bfNum !== null && (isNaN(bfNum) || bfNum < 5 || bfNum > 55)) {
+      setValidationError("Optional Body Fat % must be between 5% and 55%.");
+      return;
+    }
+
     setSaving(true);
     setSaveSuccess(false);
     try {
-      const parsedBf = data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
       const updates = {
-        name: data.name,
-        age: parseInt(data.age) || 20,
-        weight: parseFloat(data.weight) || 70,
-        height: parseFloat(data.height) || 170,
+        name: data.name.trim() || "Student",
+        age: ageNum,
+        weight: weightNum,
+        height: heightNum,
         gender: data.gender || "male",
         activity: data.activity || "moderate",
-        bodyFat: parsedBf !== null && !isNaN(parsedBf) ? parsedBf : null,
+        bodyFat: bfNum,
+        diet: data.diet || "eggetarian",
+        cookingSkill: data.cookingSkill || "basic",
         goal: data.goal,
         budget: data.budget,
-        targetOverrides: {
-          enabled: data.customTargetsEnabled,
-          calories: parseInt(data.customCalories) || autoCalories,
-          protein: parseInt(data.customProtein) || autoProtein,
-          carbs: parseInt(data.customCarbs) || autoCarbs,
-          fats: parseInt(data.customFats) || autoFats,
-        }
+        targetOverrides: data.customTargetsEnabled
+          ? {
+              enabled: true,
+              calories: Math.max(800, parseInt(data.customCalories, 10) || autoCalories),
+              protein: Math.max(30, parseInt(data.customProtein, 10) || autoProtein),
+              carbs: Math.max(20, parseInt(data.customCarbs, 10) || autoCarbs),
+              fats: Math.max(15, parseInt(data.customFats, 10) || autoFats),
+            }
+          : {
+              enabled: false,
+              calories: autoCalories,
+              protein: autoProtein,
+              carbs: autoCarbs,
+              fats: autoFats,
+            }
       };
       await setDoc(doc(db, "users", auth.currentUser.uid, "profile", "main"), updates, { merge: true });
       await refreshProfile();
@@ -127,6 +165,7 @@ export default function Profile() {
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (e) {
       console.error(e);
+      setValidationError("Failed to save profile settings. Please retry.");
     } finally {
       setSaving(false);
     }
@@ -291,7 +330,33 @@ export default function Profile() {
               </div>
             </div>
 
-            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] flex items-center justify-between text-[10px] sm:text-[11px] text-white/45">
+            {/* Activity Level */}
+            <div>
+              <label className="text-[10px] font-semibold text-white/40 uppercase tracking-widest block mb-1.5">Activity Level</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {[
+                  { id: "sedentary", label: "Sedentary" },
+                  { id: "light", label: "Light" },
+                  { id: "moderate", label: "Moderate" },
+                  { id: "very_active", label: "Athlete" },
+                ].map(act => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() => setData({ ...data, activity: act.id })}
+                    className={`h-9 rounded-xl border text-[11px] font-bold transition-all cursor-pointer ${
+                      data.activity === act.id
+                        ? "bg-white text-black border-white shadow-sm"
+                        : "bg-white/[0.02] border-white/[0.06] text-white/60 hover:text-white"
+                    }`}
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/[0.05] flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] text-white/45">
               <span>Active BMR Formula:</span>
               <span className="font-semibold text-white/70">
                 {macroCalc.formula === "katch_mcardle" ? "Katch-McArdle (LBM Active)" : "Mifflin-St Jeor (Standard)"}
@@ -340,6 +405,85 @@ export default function Profile() {
             {data.goal === "recomp" && "Body Recomp • Slight deficit (-175 kcal) with 2.0g/kg protein to build muscle while dropping body fat."}
             {data.goal === "maintain" && "Maintenance • Energy balance (100% TDEE) with 1.6g/kg protein to sustain your current physique."}
           </p>
+
+          {data.customTargetsEnabled && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+              <span>Manual target override is ON ({data.customCalories || autoCalories} kcal). Goal auto-calc: {autoCalories} kcal.</span>
+              <button
+                type="button"
+                onClick={syncCustomWithGoal}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-400/30 text-amber-200 hover:bg-amber-400/30 font-bold text-[10px] uppercase tracking-wider cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Sync to {autoCalories} kcal</span>
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Diet & Kitchen Setup */}
+        <section className="rounded-2xl sm:rounded-3xl bg-[#121418] border border-white/[0.06] p-4 sm:p-6 space-y-4">
+          <div className="flex items-center gap-2.5 border-b border-white/[0.06] pb-3.5">
+            <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+              <Utensils className="w-3.5 h-3.5" />
+            </div>
+            <div>
+              <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight">Dietary Preference & Kitchen</h2>
+              <p className="text-[10px] sm:text-[11px] text-white/40">Filters Cook Studio recipes & AI meal coaching</p>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="text-[10px] font-semibold text-white/40 uppercase tracking-widest block mb-1.5">Diet Type</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {[
+                  { id: "veg", label: "Vegetarian" },
+                  { id: "eggetarian", label: "Eggetarian" },
+                  { id: "non_veg", label: "Non-Veg" },
+                  { id: "vegan", label: "Vegan" },
+                ].map(d => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => setData({ ...data, diet: d.id })}
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition-all cursor-pointer ${
+                      data.diet === d.id
+                        ? "bg-white text-black border-white shadow-sm"
+                        : "bg-white/[0.02] border-white/[0.06] text-white/60 hover:text-white"
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[10px] font-semibold text-white/40 uppercase tracking-widest block mb-1.5">Cooking Setup</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {[
+                  { id: "none", label: "Mess Only" },
+                  { id: "dorm", label: "Dorm Gear" },
+                  { id: "basic", label: "Stove / Ind." },
+                  { id: "full", label: "Full Kitchen" },
+                ].map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setData({ ...data, cookingSkill: c.id })}
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition-all cursor-pointer ${
+                      data.cookingSkill === c.id
+                        ? "bg-white text-black border-white shadow-sm"
+                        : "bg-white/[0.02] border-white/[0.06] text-white/60 hover:text-white"
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </section>
           </div>
         ) : (
@@ -358,20 +502,20 @@ export default function Profile() {
             </div>
             
             {/* Apple iOS Style Toggle */}
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <span className="text-[11px] font-medium text-white/50 hidden sm:inline">Manual Override</span>
-              <div className="relative">
+            <label className="flex items-center gap-2 cursor-pointer select-none shrink-0">
+              <span className="text-[10px] sm:text-[11px] font-semibold text-white/60">Manual Override</span>
+              <div className="relative w-11 h-6 shrink-0">
                 <input 
                   type="checkbox" 
                   className="sr-only" 
                   checked={data.customTargetsEnabled} 
                   onChange={e=>setData({...data, customTargetsEnabled: e.target.checked})} 
                 />
-                <div className={`w-10 h-5.5 rounded-full transition-colors duration-200 ${
+                <div className={`w-11 h-6 rounded-full transition-colors duration-200 ${
                   data.customTargetsEnabled ? "bg-white" : "bg-white/15"
                 }`} />
-                <div className={`absolute left-0.5 top-0.5 w-4.5 h-4.5 rounded-full transition-transform duration-200 ${
-                  data.customTargetsEnabled ? "translate-x-4.5 bg-black" : "bg-white"
+                <div className={`absolute left-0.5 top-0.5 w-5 h-5 rounded-full transition-transform duration-200 ${
+                  data.customTargetsEnabled ? "translate-x-5 bg-black" : "bg-white"
                 }`} />
               </div>
             </label>
@@ -533,10 +677,10 @@ export default function Profile() {
           
           <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
             {[
-              { id: "1500", label: "₹1,500 / mo", desc: "Lean essentials (eggs, bananas, bread, milk)" },
-              { id: "3000", label: "₹3,000 / mo", desc: "Whole-food protein (eggs, curd, oats, peanut butter, sattu)" },
-              { id: "5000", label: "₹5,000 / mo", desc: "Whey & essentials (1kg whey, eggs, oats, peanut butter)" },
-              { id: "8000", label: "₹8,000+ / mo", desc: "Athlete stack (premium whey, creatine, supplements)" }
+              { id: "1500", label: "₹1,500 / mo", desc: "Eggs, bananas, bread & milk" },
+              { id: "3000", label: "₹3,000 / mo", desc: "Eggs, curd, oats, PB & sattu" },
+              { id: "5000", label: "₹5,000 / mo", desc: "Whey, eggs, oats & staples" },
+              { id: "8000", label: "₹8,000+ / mo", desc: "Isolate whey, creatine & full stack" }
             ].map(b => {
               const isSelected = data.budget === b.id;
               return (
@@ -544,7 +688,7 @@ export default function Profile() {
                   key={b.id} 
                   type="button"
                   onClick={() => setData({...data, budget: b.id})}
-                  className={`p-3 rounded-xl sm:rounded-2xl text-left border transition-all flex flex-col justify-between cursor-pointer ${
+                  className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl text-left border transition-all flex flex-col justify-between cursor-pointer ${
                     isSelected 
                       ? "bg-white text-black border-white shadow-sm" 
                       : "bg-white/[0.02] border-white/[0.06] text-white/70 hover:border-white/20 hover:text-white"
@@ -552,10 +696,10 @@ export default function Profile() {
                 >
                   <div>
                     <p className="text-xs font-bold leading-tight">{b.label}</p>
-                    <p className={`text-[10px] mt-1 leading-normal ${isSelected ? "text-neutral-700 font-medium" : "text-white/40"}`}>{b.desc}</p>
+                    <p className={`text-[10px] mt-1 leading-snug ${isSelected ? "text-neutral-700 font-medium" : "text-white/40"}`}>{b.desc}</p>
                   </div>
                   {isSelected && (
-                    <div className="flex items-center gap-1 text-[9px] font-bold text-black mt-2">
+                    <div className="flex items-center gap-1 text-[9px] font-bold text-black mt-1.5">
                       <Check className="w-3 h-3 stroke-[3]" />
                       <span>Active</span>
                     </div>
@@ -569,6 +713,12 @@ export default function Profile() {
         )}
       </div>
   
+        {validationError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-semibold">
+            {validationError}
+          </div>
+        )}
+
         {/* Save Button */}
         <div className="pt-1 pb-4">
           <button 

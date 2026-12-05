@@ -57,6 +57,8 @@ export default function Signup() {
         setError("This email address is already in use. Try signing in.");
       } else if (err.code === "auth/weak-password") {
         setError("Password should be at least 6 characters.");
+      } else if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {
+        setError("Firebase Authentication is currently blocked on the backend project (auth/permission-denied-on-the-service). Check Google Cloud Console billing, Identity Toolkit API status, and API key restrictions.");
       } else {
         setError(err.message || "Failed to create account. Please try again.");
       }
@@ -87,7 +89,11 @@ export default function Signup() {
       }
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
-        setError(`Google sign-up error: ${err.message || "Could not sign up"}`);
+        if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {
+          setError("Firebase Authentication is currently blocked on the backend project (auth/permission-denied-on-the-service). Check Google Cloud Console billing, Identity Toolkit API status, and API key restrictions.");
+        } else {
+          setError(`Google sign-up error: ${err.message || "Could not sign up"}`);
+        }
       }
     } finally {
       setGoogleLoading(false);
@@ -101,8 +107,8 @@ export default function Signup() {
       <div className="absolute top-1/4 -right-40 w-96 h-96 bg-emerald-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute bottom-1/4 -left-40 w-96 h-96 bg-blue-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
 
-      {/* Top Left Back Navigation */}
-      <div className="absolute top-6 left-6 z-20">
+      {/* Top Left Back Navigation (in-flow on small phones, floating on sm+) */}
+      <div className="w-full max-w-md mb-4 flex justify-start sm:w-auto sm:mb-0 sm:absolute sm:top-6 sm:left-6 z-20">
         <Link 
           to="/" 
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] text-xs font-semibold text-white/60 hover:text-white transition-all"

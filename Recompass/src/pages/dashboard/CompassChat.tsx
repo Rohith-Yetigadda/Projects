@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { db } from "@/lib/firebase/config";
 import { doc, getDoc, collection, query, orderBy, limit, getDocs, addDoc, setDoc, serverTimestamp, where, writeBatch, Timestamp, deleteDoc } from "firebase/firestore";
@@ -11,7 +11,7 @@ import remarkGfm from "remark-gfm";
 import { clearCachedData } from "@/lib/dataCache";
 import { getLocalDateStr } from "@/lib/dateUtils";
 import { getStockStatus } from "@/pages/dashboard/Pantry";
-import { fastClassifyFood } from "@/lib/geminiClassifier";
+import { batchClassifyForPantryWithAI, fastClassifyFood } from "@/lib/geminiClassifier";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export type AgentAction = {
@@ -192,10 +192,10 @@ export default function CompassChat() {
     loadMessages();
   }, [currentUser, currentSessionId]);
 
-  // 3. Load Context for Omniscient AI Agent
-  useEffect(() => {
+  // 3. Load Context for Omniscient AI Agent (re-callable after mid-session mutations)
+  const loadContextData = useCallback(async () => {
     if (!currentUser) return;
-    const loadCtx = async () => {
+    try {
       const today = getLocalDateStr();
       const dayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
 
@@ -213,11 +213,11 @@ export default function CompassChat() {
         if (todayMenu) menuStr = JSON.stringify(todayMenu);
       }
 
-      // Parallelize Pantry, Groceries, and Staples fetches for instant response
-      const [pantrySnap, grocSnap, staplesSnap] = await Promise.all([
+      // Parallelize Pantry, Groceries, and Staples/current fetches
+      const [pantrySnap, grocSnap, staplesCurrentSnap] = await Promise.all([
         getDoc(doc(db, "users", currentUser.uid, "pantry", "current")),
         getDoc(doc(db, "users", currentUser.uid, "groceries", "current")),
-        getDocs(collection(db, "users", currentUser.uid, "staples"))
+        getDoc(doc(db, "users", currentUser.uid, "staples", "current"))
       ]);
 
       const pantryItems = pantrySnap.exists() ? (pantrySnap.data().items || []) : [];
@@ -230,13 +230,12 @@ export default function CompassChat() {
         ? grocItems.map((g: any) => `${g.name} (${g.category})${g.purchased ? " [Purchased]" : ""}`).join(", ")
         : "No grocery items currently on list.";
 
-      const staplesList: any[] = [];
-      staplesSnap.docs.forEach(d => staplesList.push({ id: d.id, ...d.data() }));
+      const staplesList: any[] = staplesCurrentSnap.exists() ? (staplesCurrentSnap.data().items || []) : [];
       const staplesStr = staplesList.length > 0
         ? staplesList.map((s: any) => `${s.name} (${s.mealType}): ${s.calories} kcal, P:${s.protein}g, C:${s.carbs}g, F:${s.fats}g`).join("; ")
         : "No custom staples saved.";
 
-      const pData = `Goal: ${userProfile?.goal || "maintain"}\nWeight: ${userProfile?.weight || 70}kg\nTargets: ${JSON.stringify(userProfile?.targetOverrides || "Auto Calculated")}`;
+      const pData = `Goal: ${userProfile?.goal || "maintain"}\nDiet: ${userProfile?.diet || "eggetarian"}\nWeight: ${userProfile?.weight || 70}kg\nTargets: ${JSON.stringify(userProfile?.targetOverrides || "Auto Calculated")}`;
       
       const formatMealItems = (items: any[]) => {
         if (!items || items.length === 0) return "None";
@@ -327,9 +326,14 @@ Instructions:
 4. If an image is attached, inspect it:
    - If it contains a food plate, meal, snack, or drink: classify items, estimate macros, and log them if requested.
    - If it contains NO food/drink (selfie, room, objects, pets, documents): politely explain that no food was detected and ask for a picture of their meal.`);
-    };
-    loadCtx();
+    } catch (err) {
+      console.error("Failed loading Compass context:", err);
+    }
   }, [currentUser, userProfile]);
+
+  useEffect(() => {
+    loadContextData();
+  }, [loadContextData]);
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -360,8 +364,15 @@ Instructions:
   const deleteSession = async (id: string | null) => {
     if (!id || !currentUser) return;
     try {
+      const msgsSnap = await getDocs(collection(db, "users", currentUser.uid, "compass_sessions", id, "messages"));
+      if (!msgsSnap.empty) {
+        const batch = writeBatch(db);
+        msgsSnap.docs.forEach(d => batch.delete(d.ref));
+        await batch.commit();
+      }
       await deleteDoc(doc(db, "users", currentUser.uid, "compass_sessions", id));
       setSessions(prev => prev.filter(s => s.id !== id));
+      setSessionToDelete(null);
       if (currentSessionId === id) {
         createNewSession();
       }
@@ -464,7 +475,7 @@ Instructions:
 
           // 1. LOG_MEAL
           if (actionType === "LOG_MEAL") {
-            const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+            const today = getLocalDateStr();
             const logRef = doc(db, "users", currentUser.uid, "logs", today);
             const logSnap = await getDoc(logRef);
             const d = logSnap.exists() ? logSnap.data() : { breakfast: [], lunch: [], dinner: [], snacks: [] };
@@ -499,6 +510,7 @@ Instructions:
             
             await setDoc(logRef, { ...d, date: today });
             clearCachedData("daily_log_" + today);
+            clearCachedData("progress_7_days_v2");
             
             executedActions.push({
               id: createActionId(),
@@ -513,7 +525,7 @@ Instructions:
 
           // 2. UPDATE_MEAL
           if (actionType === "UPDATE_MEAL") {
-            const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+            const today = getLocalDateStr();
             const logRef = doc(db, "users", currentUser.uid, "logs", today);
             const logSnap = await getDoc(logRef);
             if (logSnap.exists()) {
@@ -558,6 +570,7 @@ Instructions:
 
               await setDoc(logRef, { ...d, date: today });
               clearCachedData("daily_log_" + today);
+              clearCachedData("progress_7_days_v2");
 
               executedActions.push({
                 id: createActionId(),
@@ -573,7 +586,7 @@ Instructions:
 
           // 3. REMOVE_MEAL
           if (actionType === "REMOVE_MEAL") {
-            const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+            const today = getLocalDateStr();
             const logRef = doc(db, "users", currentUser.uid, "logs", today);
             const logSnap = await getDoc(logRef);
             if (logSnap.exists()) {
@@ -601,6 +614,7 @@ Instructions:
 
               await setDoc(logRef, { ...d, date: today });
               clearCachedData("daily_log_" + today);
+              clearCachedData("progress_7_days_v2");
 
               executedActions.push({
                 id: createActionId(),
@@ -616,12 +630,13 @@ Instructions:
 
           // 4. CLEAR_TODAY_LOGS
           if (actionType === "CLEAR_TODAY_LOGS") {
-            const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+            const today = getLocalDateStr();
             await setDoc(doc(db, "users", currentUser.uid, "logs", today), { 
               breakfast: [], lunch: [], dinner: [], snacks: [],
               totals: { calories: 0, protein: 0, carbs: 0, fats: 0 }
             }, { merge: true });
             clearCachedData("daily_log_" + today);
+            clearCachedData("progress_7_days_v2");
 
             executedActions.push({
               id: createActionId(),
@@ -670,6 +685,7 @@ Instructions:
 
             await setDoc(logRef, { ...d, date: targetDate });
             clearCachedData("daily_log_" + targetDate);
+            clearCachedData("progress_7_days_v2");
 
             executedActions.push({
               id: createActionId(),
@@ -703,6 +719,7 @@ Instructions:
 
               await setDoc(logRef, { ...d, date: targetDate });
               clearCachedData("daily_log_" + targetDate);
+              clearCachedData("progress_7_days_v2");
 
               executedActions.push({
                 id: createActionId(),
@@ -723,6 +740,7 @@ Instructions:
               totals: { calories: 0, protein: 0, carbs: 0, fats: 0 }
             }, { merge: true });
             clearCachedData("daily_log_" + targetDate);
+            clearCachedData("progress_7_days_v2");
 
             executedActions.push({
               id: createActionId(),
@@ -734,13 +752,14 @@ Instructions:
             });
           }
 
-          // 8. ADD_STAPLE
+          // 8. ADD_STAPLE (stored under staples/current.items to match DailyLog schema)
           if (actionType === "ADD_STAPLE") {
             const stapleId = "staple_" + Date.now();
             const staple = {
               id: stapleId,
               name: (actionData.name || "Custom Recipe").trim(),
               recipe: (actionData.recipe || actionData.name || "").trim(),
+              portionSize: actionData.portionSize || "1 serving",
               mealType: actionData.mealType || "any",
               calories: Math.max(0, Math.round(Number(actionData.calories) || 0)),
               protein: Math.max(0, Math.round((Number(actionData.protein) || 0) * 10) / 10),
@@ -748,7 +767,10 @@ Instructions:
               fats: Math.max(0, Math.round((Number(actionData.fats) || 0) * 10) / 10),
               createdAt: new Date().toISOString()
             };
-            await setDoc(doc(db, "users", currentUser.uid, "staples", stapleId), staple);
+            const staplesRef = doc(db, "users", currentUser.uid, "staples", "current");
+            const staplesSnap = await getDoc(staplesRef);
+            const existingItems = staplesSnap.exists() ? (staplesSnap.data().items || []) : [];
+            await setDoc(staplesRef, { items: [staple, ...existingItems], lastUpdated: new Date().toISOString() }, { merge: true });
             clearCachedData("user_staples");
 
             executedActions.push({
@@ -765,17 +787,14 @@ Instructions:
           // 9. REMOVE_STAPLE
           if (actionType === "REMOVE_STAPLE") {
             const targetName = (actionData.name || "").toLowerCase().trim();
-            const staplesSnap = await getDocs(collection(db, "users", currentUser.uid, "staples"));
-            let deleted = false;
-            for (const d of staplesSnap.docs) {
-              const data = d.data();
-              if (data.name?.toLowerCase().includes(targetName) || d.id === actionData.id) {
-                await deleteDoc(d.ref);
-                deleted = true;
-                break;
-              }
-            }
-            if (deleted) {
+            const staplesRef = doc(db, "users", currentUser.uid, "staples", "current");
+            const staplesSnap = await getDoc(staplesRef);
+            const existingItems: any[] = staplesSnap.exists() ? (staplesSnap.data().items || []) : [];
+            const filtered = existingItems.filter((s: any) =>
+              !(s.name?.toLowerCase().includes(targetName) || (actionData.id && s.id === actionData.id))
+            );
+            if (filtered.length !== existingItems.length) {
+              await setDoc(staplesRef, { items: filtered, lastUpdated: new Date().toISOString() }, { merge: true });
               clearCachedData("user_staples");
               executedActions.push({
                 id: createActionId(),
@@ -792,11 +811,11 @@ Instructions:
           if (actionType === "LOG_STAPLE") {
             const targetName = (actionData.stapleName || actionData.name || "").toLowerCase().trim();
             const mealType = actionData.mealType || "snacks";
-            const staplesSnap = await getDocs(collection(db, "users", currentUser.uid, "staples"));
-            const matchDoc = staplesSnap.docs.find(d => d.data().name?.toLowerCase().includes(targetName));
-            if (matchDoc) {
-              const s = matchDoc.data();
-              const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+            const staplesSnap = await getDoc(doc(db, "users", currentUser.uid, "staples", "current"));
+            const existingItems: any[] = staplesSnap.exists() ? (staplesSnap.data().items || []) : [];
+            const s = existingItems.find((item: any) => item.name?.toLowerCase().includes(targetName));
+            if (s) {
+              const today = getLocalDateStr();
               const logRef = doc(db, "users", currentUser.uid, "logs", today);
               const logSnap = await getDoc(logRef);
               const d = logSnap.exists() ? logSnap.data() : { breakfast: [], lunch: [], dinner: [], snacks: [] };
@@ -804,7 +823,7 @@ Instructions:
               const entry = {
                 id: Date.now().toString(),
                 name: s.name.toUpperCase(),
-                quantity: s.recipe || "1 serving",
+                quantity: s.portionSize || "1 serving",
                 calories: s.calories,
                 protein: s.protein,
                 carbs: s.carbs,
@@ -823,6 +842,7 @@ Instructions:
 
               await setDoc(logRef, { ...d, date: today });
               clearCachedData("daily_log_" + today);
+              clearCachedData("progress_7_days_v2");
 
               executedActions.push({
                 id: createActionId(),
@@ -873,7 +893,7 @@ Instructions:
               }
               
               await setDoc(pantryRef, { items: currentItems, lastUpdated: new Date().toISOString() }, { merge: true });
-              clearCachedData("user_pantry");
+              clearCachedData("pantry_items");
 
               executedActions.push({
                 id: createActionId(),
@@ -906,7 +926,7 @@ Instructions:
                     updatedAt: new Date().toISOString()
                   };
                   await setDoc(pantryRef, { items: currentItems, lastUpdated: new Date().toISOString() }, { merge: true });
-                  clearCachedData("user_pantry");
+                  clearCachedData("pantry_items");
 
                   executedActions.push({
                     id: createActionId(),
@@ -938,7 +958,7 @@ Instructions:
                   updatedAt: new Date().toISOString()
                 };
                 await setDoc(pantryRef, { items: currentItems, lastUpdated: new Date().toISOString() }, { merge: true });
-                clearCachedData("user_pantry");
+                clearCachedData("pantry_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -961,7 +981,7 @@ Instructions:
               let currentItems = pantrySnap.data().items || [];
               const filtered = currentItems.filter((p: any) => !p.name.toLowerCase().includes(name));
               await setDoc(pantryRef, { items: filtered, lastUpdated: new Date().toISOString() }, { merge: true });
-              clearCachedData("user_pantry");
+              clearCachedData("pantry_items");
 
               executedActions.push({
                 id: createActionId(),
@@ -978,7 +998,7 @@ Instructions:
           if (actionType === "CLEAR_PANTRY") {
             const pantryRef = doc(db, "users", currentUser.uid, "pantry", "current");
             await setDoc(pantryRef, { items: [], lastUpdated: new Date().toISOString() }, { merge: true });
-            clearCachedData("user_pantry");
+            clearCachedData("pantry_items");
 
             executedActions.push({
               id: createActionId(),
@@ -1013,6 +1033,7 @@ Instructions:
                   }));
 
                 await setDoc(grocRef, { items: [...currentGroc, ...toAdd], lastUpdated: new Date().toISOString() }, { merge: true });
+                clearCachedData("grocery_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1055,6 +1076,7 @@ Instructions:
                 items: [...currentItems, ...filteredNew],
                 lastUpdated: new Date().toISOString()
               }, { merge: true });
+              clearCachedData("grocery_items");
 
               executedActions.push({
                 id: createActionId(),
@@ -1082,6 +1104,7 @@ Instructions:
                   items: filtered,
                   lastUpdated: new Date().toISOString()
                 }, { merge: true });
+                clearCachedData("grocery_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1108,6 +1131,7 @@ Instructions:
                   lowerToCheck.has(item.name.toLowerCase()) ? { ...item, purchased: true } : item
                 );
                 await setDoc(grocRef, { items: updated, lastUpdated: new Date().toISOString() }, { merge: true });
+                clearCachedData("grocery_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1134,6 +1158,7 @@ Instructions:
                   lowerToUncheck.has(item.name.toLowerCase()) ? { ...item, purchased: false } : item
                 );
                 await setDoc(grocRef, { items: updated, lastUpdated: new Date().toISOString() }, { merge: true });
+                clearCachedData("grocery_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1151,6 +1176,7 @@ Instructions:
           if (actionType === "CLEAR_GROCERIES") {
             const grocRef = doc(db, "users", currentUser.uid, "groceries", "current");
             await setDoc(grocRef, { items: [], lastUpdated: new Date().toISOString() }, { merge: true });
+            clearCachedData("grocery_items");
 
             executedActions.push({
               id: createActionId(),
@@ -1174,19 +1200,33 @@ Instructions:
               const remainingGroc = grocItems.filter((i: any) => !i.purchased);
               
               if (purchased.length > 0) {
-                let pantryItems = pantrySnap.exists() ? pantrySnap.data().items || [] : [];
+                const [pantryItemsArr, aiMap] = await Promise.all([
+                  Promise.resolve(pantrySnap.exists() ? pantrySnap.data().items || [] : []),
+                  batchClassifyForPantryWithAI(purchased.map((i: any) => i.name)),
+                ]);
+                let pantryItems = [...pantryItemsArr];
                 for (const item of purchased) {
-                  const idx = pantryItems.findIndex((p: any) => p.name.toLowerCase() === item.name.toLowerCase());
+                  const aiEntry = aiMap[item.name] || fastClassifyFood(item.name, 1, "pcs");
+                  const addQty = aiEntry.quantity || 1;
+                  const addUnit = aiEntry.unit || "pcs";
+                  const resolvedName = aiEntry.name || item.name;
+                  const resolvedCat = item.category && item.category !== "Other" ? item.category : aiEntry.category;
+                  const idx = pantryItems.findIndex(
+                    (p: any) => p.name.toLowerCase() === resolvedName.toLowerCase() || p.name.toLowerCase() === item.name.toLowerCase()
+                  );
                   if (idx >= 0) {
-                    pantryItems[idx].quantity = (pantryItems[idx].quantity || 0) + 1;
+                    pantryItems[idx] = {
+                      ...pantryItems[idx],
+                      quantity: (pantryItems[idx].quantity || 0) + addQty,
+                      updatedAt: new Date().toISOString()
+                    };
                   } else {
                     pantryItems.push({
                       id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
-                      name: item.name,
-                      category: item.category || "Produce",
-                      quantity: 1,
-                      unit: "pcs",
-                      lowStockThreshold: 1,
+                      name: resolvedName,
+                      category: resolvedCat,
+                      quantity: addQty,
+                      unit: addUnit,
                       updatedAt: new Date().toISOString()
                     });
                   }
@@ -1196,7 +1236,8 @@ Instructions:
                   setDoc(pantryRef, { items: pantryItems, lastUpdated: new Date().toISOString() }, { merge: true }),
                   setDoc(grocRef, { items: remainingGroc, lastUpdated: new Date().toISOString() }, { merge: true }),
                 ]);
-                clearCachedData("user_pantry");
+                clearCachedData("pantry_items");
+                clearCachedData("grocery_items");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1225,6 +1266,8 @@ Instructions:
                 extracted[dayIndex][mealType] = dishes;
                 await setDoc(docSnap.ref, { extractedData: extracted }, { merge: true });
                 clearCachedData("weekly_menu_" + day);
+                clearCachedData("saved_mess_menu");
+                clearCachedData("weekly_menu_all");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1255,6 +1298,8 @@ Instructions:
                   extracted[dayIndex][mealType] = [...current, dish];
                   await setDoc(docSnap.ref, { extractedData: extracted }, { merge: true });
                   clearCachedData("weekly_menu_" + day);
+                  clearCachedData("saved_mess_menu");
+                  clearCachedData("weekly_menu_all");
 
                   executedActions.push({
                     id: createActionId(),
@@ -1285,6 +1330,8 @@ Instructions:
                 extracted[dayIndex][mealType] = current.filter((item: string) => !item.toLowerCase().includes(dish));
                 await setDoc(docSnap.ref, { extractedData: extracted }, { merge: true });
                 clearCachedData("weekly_menu_" + day);
+                clearCachedData("saved_mess_menu");
+                clearCachedData("weekly_menu_all");
 
                 executedActions.push({
                   id: createActionId(),
@@ -1314,13 +1361,25 @@ Instructions:
           
           // 27. UPDATE_WEIGHT
           if (actionType === "UPDATE_WEIGHT") {
-            await setDoc(doc(db, "users", currentUser.uid, "profile", "main"), { weight: Number(actionData.weight) }, { merge: true });
+            const newWeight = Math.round(Number(actionData.weight) * 10) / 10;
+            const todayDate = getLocalDateStr();
+            const weightRef = doc(db, "users", currentUser.uid, "weights", "history");
+            const weightSnap = await getDoc(weightRef);
+            const existingWeights = weightSnap.exists() && Array.isArray(weightSnap.data()?.entries) ? weightSnap.data().entries : [];
+            const updatedWeights = [...existingWeights.filter((w: any) => w.date !== todayDate), { date: todayDate, weight: newWeight }]
+              .sort((a: any, b: any) => a.date.localeCompare(b.date))
+              .slice(-30);
+            await Promise.all([
+              setDoc(doc(db, "users", currentUser.uid, "profile", "main"), { weight: newWeight }, { merge: true }),
+              setDoc(weightRef, { entries: updatedWeights, lastUpdated: new Date().toISOString() }, { merge: true }),
+            ]);
+            clearCachedData("weight_history_v1");
             await refreshProfile();
             executedActions.push({
               id: createActionId(),
               type: "UPDATE_WEIGHT",
               title: "Bodyweight Logged",
-              description: `Current weight recorded as ${actionData.weight} kg`,
+              description: `Current weight recorded as ${newWeight} kg`,
               store: "profile",
               status: "success"
             });
@@ -1333,7 +1392,10 @@ Instructions:
             if (actionData.height) updates.height = Number(actionData.height);
             if (actionData.name) updates.name = actionData.name;
             if (actionData.gender) updates.gender = actionData.gender;
-            if (actionData.activityLevel) updates.activityLevel = actionData.activityLevel;
+            if (actionData.activityLevel || actionData.activity) {
+              updates.activity = actionData.activity || actionData.activityLevel;
+            }
+            if (actionData.diet) updates.diet = actionData.diet;
             await setDoc(doc(db, "users", currentUser.uid, "profile", "main"), updates, { merge: true });
             await refreshProfile();
             executedActions.push({
@@ -1405,6 +1467,10 @@ Instructions:
         createdAt: serverTimestamp()
       });
 
+      if (executedActions.length > 0) {
+        loadContextData().catch(() => {});
+      }
+
     } catch (e) {
       setMessages(prev => [...prev, { role: "model", text: "Network error connecting to AI." }]);
     } finally {
@@ -1453,7 +1519,7 @@ Instructions:
                         <p className={`truncate font-semibold ${s.id === currentSessionId ? 'text-white' : 'text-white/70'}`}>{s.title}</p>
                       </div>
                     </button>
-                    <button onClick={(e) => { e.stopPropagation(); setSessionToDelete(s); }} className="shrink-0 w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-500/20 hover:text-red-400 text-white/40 border border-white/5 ml-2">
+                    <button onClick={(e) => { e.stopPropagation(); setSessionToDelete(s); }} className="shrink-0 w-8 h-8 rounded-lg bg-black/40 flex items-center justify-center opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-red-500/20 hover:text-red-400 text-white/50 border border-white/10 ml-2">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -1464,8 +1530,8 @@ Instructions:
         </div>
       )}
 
-      {/* Main Sticky Header (Persists while scrolling so History button is always accessible) */}
-      <header className="sticky top-0 z-30 -mt-3.5 md:-mt-6 pt-3.5 md:pt-6 pb-3 mb-6 bg-[#0a0b0e]/95 backdrop-blur-xl border-b border-white/[0.06] -mx-3.5 sm:-mx-4 md:-mx-6 px-3.5 sm:px-4 md:px-6 transition-all">
+      {/* Main Sticky Header (Sits cleanly below MobileHeader on <lg and persists on scroll) */}
+      <header className="sticky top-14 lg:top-0 z-30 -mt-3.5 md:-mt-6 py-3 md:pt-5 md:pb-3 mb-5 bg-[#0a0b0e]/95 backdrop-blur-xl border-b border-white/[0.06] -mx-3.5 sm:-mx-4 md:-mx-6 px-3.5 sm:px-4 md:px-6 transition-all">
         <div className="max-w-3xl mx-auto flex items-center justify-between w-full">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-white text-black flex items-center justify-center shadow-sm shrink-0">
@@ -1540,7 +1606,12 @@ Instructions:
                         strong: ({node, ...props}) => <strong className="font-semibold text-white" {...props} />,
                         em: ({node, ...props}) => <em className="italic opacity-90" {...props} />,
                         hr: ({node, ...props}) => <hr className="border-white/[0.06] my-3" {...props} />,
-                        a: ({node, ...props}) => <a className="text-blue-400 underline font-medium" target="_blank" rel="noopener noreferrer" {...props} />
+                        a: ({node, ...props}) => <a className="text-blue-400 underline font-medium" target="_blank" rel="noopener noreferrer" {...props} />,
+                        table: ({node, ...props}) => <div className="overflow-x-auto my-2.5 rounded-xl border border-white/[0.08]"><table className="w-full text-left border-collapse text-xs" {...props} /></div>,
+                        th: ({node, ...props}) => <th className="bg-white/[0.04] px-3 py-1.5 font-bold text-white border-b border-white/[0.08] whitespace-nowrap" {...props} />,
+                        td: ({node, ...props}) => <td className="px-3 py-1.5 border-b border-white/[0.04] text-white/80" {...props} />,
+                        pre: ({node, ...props}) => <pre className="overflow-x-auto rounded-xl bg-black/40 border border-white/[0.06] p-3 my-2 text-[11px] font-mono" {...props} />,
+                        code: ({node, ...props}) => <code className="px-1 py-0.5 rounded bg-white/[0.06] text-emerald-300 font-mono text-[11px]" {...props} />,
                       }}
                     >
                       {m.text}
@@ -1578,13 +1649,13 @@ Instructions:
         <div ref={endRef} className="h-32 lg:h-16 shrink-0" />
       </div>
 
-      <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-0 lg:left-64 right-0 px-4 lg:px-0 z-40 pointer-events-none">
+      <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-0 lg:left-64 right-0 px-4 lg:px-6 z-40 pointer-events-none">
         <div className="max-w-3xl mx-auto pointer-events-auto relative">
           
           {selectedImage && (
             <div className="absolute -top-24 left-4 p-2 rounded-2xl bg-[#121418] border border-white/20 shadow-2xl animate-in fade-in zoom-in-95 duration-200 group">
               <img src={selectedImage} alt="Preview" className="w-16 h-16 object-cover rounded-xl" />
-              <button onClick={() => setSelectedImage(null)} className="absolute -top-2 -right-2 bg-rose-500 text-white p-1 rounded-full shadow-lg opacity-0 group-hover:opacity-100 transition-opacity">
+              <button onClick={() => setSelectedImage(null)} className="absolute -top-2 -right-2 bg-rose-500 text-white p-1 rounded-full shadow-lg opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                 <X className="w-3 h-3" />
               </button>
             </div>

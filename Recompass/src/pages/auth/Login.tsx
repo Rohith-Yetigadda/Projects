@@ -1,17 +1,19 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
-import { signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider } from "firebase/auth";
+import { signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, sendPasswordResetEmail } from "firebase/auth";
 import { auth, db } from "@/lib/firebase/config";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { useNavigate, Navigate, Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2, CheckCircle2 } from "lucide-react";
 
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [resetNotice, setResetNotice] = useState("");
+  const [resetLoading, setResetLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
@@ -46,6 +48,8 @@ export default function Login() {
         setError("Invalid email or password. Please verify your credentials.");
       } else if (err.code === "auth/too-many-requests") {
         setError("Too many failed attempts. Please try again later or reset password.");
+      } else if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {
+        setError("Firebase Authentication is currently blocked on the backend project (auth/permission-denied-on-the-service). Verify project billing, API status, and API key restrictions in Google Cloud Console.");
       } else {
         setError(err.message || "Failed to sign in. Please try again.");
       }
@@ -76,22 +80,51 @@ export default function Login() {
       }
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
-        setError(`Google sign-in error: ${err.message || "Could not sign in"}`);
+        if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {
+          setError("Firebase Authentication is currently blocked on the backend project (auth/permission-denied-on-the-service). Check Google Cloud Console billing, Identity Toolkit API status, and API key restrictions.");
+        } else {
+          setError(`Google sign-in error: ${err.message || "Could not sign in"}`);
+        }
       }
     } finally {
       setGoogleLoading(false);
     }
   };
 
+  const handleForgotPassword = async () => {
+    setError("");
+    setResetNotice("");
+    const trimmed = email.trim();
+    if (!trimmed) {
+      setError("Enter your email address first so we can send a password reset link.");
+      return;
+    }
+    try {
+      setResetLoading(true);
+      await sendPasswordResetEmail(auth, trimmed);
+      setResetNotice(`Password reset email sent to ${trimmed}. Check your inbox or spam folder.`);
+    } catch (err: any) {
+      if (err.code === "auth/user-not-found") {
+        setError("No account found with that email address.");
+      } else if (err.code === "auth/invalid-email") {
+        setError("Please enter a valid email address.");
+      } else {
+        setError(err.message || "Failed to send password reset email.");
+      }
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-hidden selection:bg-emerald-500/30 selection:text-emerald-300 font-sans">
+    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-x-clip selection:bg-emerald-500/30 selection:text-emerald-300 font-sans">
       
       {/* Ambient background glows */}
       <div className="absolute top-1/4 -left-40 w-96 h-96 bg-emerald-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
       <div className="absolute bottom-1/4 -right-40 w-96 h-96 bg-purple-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
 
-      {/* Top Left Back Navigation */}
-      <div className="absolute top-6 left-6 z-20">
+      {/* Top Left Back Navigation (in-flow on small phones, floating on sm+) */}
+      <div className="w-full max-w-md mb-4 flex justify-start sm:w-auto sm:mb-0 sm:absolute sm:top-6 sm:left-6 z-20">
         <Link 
           to="/" 
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] text-xs font-semibold text-white/60 hover:text-white transition-all"
@@ -117,6 +150,13 @@ export default function Login() {
             <div className="flex items-start gap-2.5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs animate-in fade-in duration-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span className="leading-snug">{error}</span>
+            </div>
+          )}
+
+          {resetNotice && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs animate-in fade-in duration-200">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+              <span className="leading-snug">{resetNotice}</span>
             </div>
           )}
 
@@ -169,6 +209,14 @@ export default function Login() {
                 <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                   Password
                 </label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={resetLoading}
+                  className="text-[11px] font-semibold text-emerald-400/90 hover:text-emerald-300 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {resetLoading ? "Sending..." : "Forgot password?"}
+                </button>
               </div>
               <div className="relative">
                 <input

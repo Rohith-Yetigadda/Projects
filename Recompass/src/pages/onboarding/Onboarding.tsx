@@ -31,6 +31,7 @@ export default function Onboarding() {
     weight: "70",
     height: "175",
     gender: "male",
+    activity: "moderate",
     bodyFat: "",
     diet: "eggetarian",
     cookingSkill: "basic",
@@ -44,8 +45,28 @@ export default function Onboarding() {
 
   const nextStep = () => {
     if (step === 2) {
+      const ageNum = parseFloat(data.age);
+      const weightNum = parseFloat(data.weight);
+      const heightNum = parseFloat(data.height);
+      const bfNum = data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
       if (!data.age || !data.weight || !data.height) {
         setError("Please fill in your age, weight, and height.");
+        return;
+      }
+      if (isNaN(ageNum) || ageNum < 13 || ageNum > 90) {
+        setError("Age must be between 13 and 90 years.");
+        return;
+      }
+      if (isNaN(weightNum) || weightNum < 30 || weightNum > 220) {
+        setError("Weight must be between 30 and 220 kg.");
+        return;
+      }
+      if (isNaN(heightNum) || heightNum < 120 || heightNum > 230) {
+        setError("Height must be between 120 and 230 cm.");
+        return;
+      }
+      if (bfNum !== null && (isNaN(bfNum) || bfNum < 5 || bfNum > 55)) {
+        setError("Optional Body Fat % must be between 5% and 55%.");
         return;
       }
     }
@@ -71,6 +92,7 @@ export default function Onboarding() {
         height: parseFloat(data.height) || 175,
         age: parseInt(data.age) || 20,
         gender: data.gender || "male",
+        activity: data.activity || "moderate",
         bodyFat: parsedBf !== null && !isNaN(parsedBf) ? parsedBf : null,
         onboardingComplete: true,
       }, { merge: true });
@@ -336,6 +358,36 @@ export default function Onboarding() {
                 </div>
               </div>
 
+              {/* Activity Level Selector */}
+              <div className="space-y-1.5 pt-1">
+                <label className="text-[11px] font-semibold text-white/70 uppercase tracking-wider block">Daily Activity Level</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: "sedentary", label: "Sedentary", sub: "Desk / minimal walk" },
+                    { id: "light", label: "Lightly Active", sub: "1–2 workouts / wk" },
+                    { id: "moderate", label: "Moderately Active", sub: "3–5 workouts / wk" },
+                    { id: "very_active", label: "Very Active", sub: "Daily intense training" },
+                  ].map((act) => {
+                    const isSelected = data.activity === act.id;
+                    return (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => updateData("activity", act.id)}
+                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                          isSelected
+                            ? "bg-white/[0.1] border-white text-white"
+                            : "bg-[#0c0e12] border-white/[0.08] text-white/60 hover:border-white/20 hover:text-white"
+                        }`}
+                      >
+                        <p className="text-[11px] font-bold text-white leading-tight">{act.label}</p>
+                        <p className="text-[10px] text-white/45 mt-0.5 leading-tight">{act.sub}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.06] text-[11px] text-white/45 leading-relaxed">
                 {data.bodyFat && data.bodyFat.trim() !== "" ? (
                   <span className="text-emerald-400 font-medium">
@@ -364,7 +416,7 @@ export default function Onboarding() {
 
               <div className="space-y-3 pt-1">
                 <label className="text-[11px] font-semibold text-white/70 uppercase tracking-wider block">Diet Type</label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {dietOptions.map((d) => {
                     const isSelected = data.diet === d.id;
                     return (
@@ -379,7 +431,7 @@ export default function Onboarding() {
                         }`}
                       >
                         <p className="text-xs font-bold text-white">{d.label}</p>
-                        <p className="text-[10px] text-white/40 mt-0.5 truncate">{d.desc}</p>
+                        <p className="text-[11px] text-white/50 mt-0.5 leading-snug">{d.desc}</p>
                       </button>
                     );
                   })}
@@ -388,7 +440,7 @@ export default function Onboarding() {
 
               <div className="space-y-3 pt-2">
                 <label className="text-[11px] font-semibold text-white/70 uppercase tracking-wider block">Cooking Setup</label>
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {cookingOptions.map((c) => {
                     const isSelected = data.cookingSkill === c.id;
                     return (
@@ -403,7 +455,7 @@ export default function Onboarding() {
                         }`}
                       >
                         <p className="text-xs font-bold text-white">{c.label}</p>
-                        <p className="text-[10px] text-white/40 mt-0.5 truncate">{c.desc}</p>
+                        <p className="text-[11px] text-white/50 mt-0.5 leading-snug">{c.desc}</p>
                       </button>
                     );
                   })}
