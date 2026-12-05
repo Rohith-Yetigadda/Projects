@@ -622,12 +622,25 @@ async function estimateMacros(foodName: string, quantity: string, isCustom = fal
   return calculated;
 }
 
-async function analyzePlate(base64: string, mimeType: string): Promise<{ items: any[]; error?: string }> {
+async function analyzePlate(
+  base64: string,
+  mimeType: string,
+  context?: { mealType: MealType; dayName: string; menuItems: string[] }
+): Promise<{ items: any[]; error?: string }> {
   try {
     const res = await fetch("/api/compass", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "analyze_plate", payload: { image: base64, mimeType } }),
+      body: JSON.stringify({
+        action: "analyze_plate",
+        payload: {
+          image: base64,
+          mimeType,
+          mealType: context?.mealType,
+          dayName: context?.dayName,
+          menuItems: context?.menuItems || [],
+        },
+      }),
     });
     const data = await res.json();
     if (data?.error === "NO_FOOD_DETECTED") {
@@ -944,7 +957,19 @@ function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm:
                 </div>
               ) : (
                 <div className="flex-1 min-w-0 cursor-pointer" onClick={() => toggle(i)}>
-                  <p className="text-xs font-bold text-white break-words leading-snug">{item.name}</p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-xs font-bold text-white break-words leading-snug">{item.name}</p>
+                    {item.matchedFromMenu === true && (
+                      <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
+                        Mess Menu
+                      </span>
+                    )}
+                    {item.matchedFromMenu === false && (
+                      <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 shrink-0">
+                        Off-Menu
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-white/40 font-sans mt-0.5 leading-snug">
                     {item.quantity ? `${item.quantity.length > 25 ? "1 serving" : item.quantity} · ` : ""}{item.calories} kcal · P {item.protein}g · C {item.carbs}g · F {item.fats}g
                   </p>
@@ -2145,9 +2170,21 @@ export default function DailyLog() {
 
   const handlePhotoSelect = (mealType: MealType, file: File) => {
     setAnalyzing(mealType);
+    const slotMenuRaw =
+      mealType !== "snacks" && menu
+        ? (menu[mealType as "breakfast" | "lunch" | "dinner"] || [])
+        : menu
+        ? [...(menu.breakfast || []), ...(menu.lunch || []), ...(menu.dinner || [])]
+        : [];
+    const expectedMenuItems = Array.from(new Set(slotMenuRaw.map(cleanFoodName).filter(Boolean)));
+
     const runAnalysis = async (base64: string, mimeType: string) => {
       try {
-        const result = await analyzePlate(base64, mimeType);
+        const result = await analyzePlate(base64, mimeType, {
+          mealType,
+          dayName,
+          menuItems: expectedMenuItems,
+        });
         if (result.items && result.items.length > 0) {
           setPhotoItems({ mealType, items: result.items });
         } else {

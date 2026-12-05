@@ -517,16 +517,33 @@ OUTPUT STRICTLY AS A JSON ARRAY of recipe objects:
       }
 
       case "analyze_plate": {
-        const prompt = `Analyze this photo of a food plate/tray, meal, snack, or beverage.
-Identify each food or beverage item visible and estimate its quantity (e.g. 2 chapatis, 1 ladle dal ~100ml, 1 serving rice ~150g, 1 glass milk ~200ml).
-For each item estimate realistic macros based on the visible portion.
-NOTE: Do NOT use the unit "bowl" for portions. Use "ladle" with ml for gravies/curries/dal/curd, "serving" or "plate" with grams for rice/sabzi, "piece" for rotis/eggs, and "glass" with ml for drinks.
+        const mealSlot = payload.mealType || "meal";
+        const dayLabel = payload.dayName || "today";
+        const expectedMenuItems: string[] = Array.isArray(payload.menuItems)
+          ? payload.menuItems.filter((x: any) => typeof x === "string" && x.trim())
+          : [];
+
+        const menuContextBlock = expectedMenuItems.length > 0
+          ? `\nACTUAL MESS MENU FOR ${String(dayLabel).toUpperCase()} (${String(mealSlot).toUpperCase()}):
+${JSON.stringify(expectedMenuItems)}
+
+MENU MATCHING RULES:
+1. First inspect the food visually and compare it against the actual mess menu items above.
+2. If an item on the plate visually matches or plausibly corresponds to a dish on that mess menu (for example, yellow dal matching "Dal Tadka", brown gravy matching "Rajma Masala", flatbread matching "Chapati", rice matching "Jeera Rice"), use the EXACT dish name from the mess menu and set "matchedFromMenu": true.
+3. If the photo clearly shows DIFFERENT food that is NOT on the mess menu (e.g., outside/restaurant food, eggs/sandwich, fruit, snacks, or a totally different curry/dish), NEVER hallucinate a menu match — identify the ACTUAL food visible in the photo and set "matchedFromMenu": false.`
+          : `\nNo mess menu is uploaded for this meal slot, so identify every visible food/drink accurately from the image and set "matchedFromMenu": false.`;
+
+        const prompt = `Analyze this photo of a food plate/tray, meal, snack, or beverage for "${mealSlot}".${menuContextBlock}
+
+Identify each food or beverage item visible and estimate its quantity (e.g. 2 pieces chapati, 1 ladle (~100ml) dal, 1 paddle (~150g) rice, 1 mug (250ml) milk).
+For each item estimate realistic calories, protein, carbs, and fats based on the visible portion.
+NOTE: Do NOT use the unit "bowl" for portions. Use "ladle" with ml for gravies/curries/dal/curd, "paddle" with grams for rice items, "serving" for dry sabzi/dishes, "piece" for rotis/eggs/snacks, and "cup"/"mug" with ml for drinks.
 
 CRITICAL INSTRUCTIONS:
 1. If the photo DOES NOT contain any food, meal, or edible beverage (e.g. person, selfie, furniture, car, room, empty plate/table, electronics, text, document, pet, non-food object), return STRICTLY:
    {"error": "NO_FOOD_DETECTED", "items": []}
 2. If food or drink IS present, return ONLY a JSON array of items:
-   [{"name":"Chapati","quantity":"2 pieces","calories":200,"protein":6,"carbs":36,"fats":2},{"name":"Dal Fry","quantity":"1 ladle","calories":130,"protein":6,"carbs":16,"fats":4}]`;
+   [{"name":"Chapati","quantity":"2 pieces","calories":200,"protein":6,"carbs":36,"fats":2,"matchedFromMenu":true},{"name":"Boiled Eggs","quantity":"2 pieces","calories":140,"protein":12,"carbs":1,"fats":10,"matchedFromMenu":false}]`;
         const imgPart = payload.image
           ? { inlineData: { data: payload.image, mimeType: payload.mimeType || "image/jpeg" } }
           : null;
