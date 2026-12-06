@@ -18,21 +18,93 @@ type ModelCandidate = {
 };
 
 const FAST_CANDIDATES: ModelCandidate[] = [
+  { model: "gemini-flash-lite-latest", thinkingLevel: "minimal" },
   { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.1-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.6-flash", thinkingLevel: "minimal" },
+  { model: "gemini-flash-latest", thinkingLevel: "low" },
   { model: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
 
 const REASONING_CANDIDATES: ModelCandidate[] = [
-  { model: "gemini-3.6-flash", thinkingLevel: "low" },
+  { model: "gemini-flash-latest", thinkingLevel: "low" },
   { model: "gemini-4-hydrogen", thinkingLevel: "low" },
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "low" },
+  { model: "gemini-3.6-flash", thinkingLevel: "low" },
   { model: "gemini-3.8-flash", thinkingLevel: "low" },
+  { model: "gemini-flash-lite-latest", thinkingLevel: "low" },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "low" },
 ];
 
-let stickyFastModel: string | null = null;
-let stickyReasoningModel: string | null = null;
+const STICKY_TTL_MS = 6 * 60 * 60 * 1000;
+let stickyFast: { model: string; thinkingLevel: ModelCandidate["thinkingLevel"]; expiresAt: number } | null = null;
+let stickyReasoning: { model: string; thinkingLevel: ModelCandidate["thinkingLevel"]; expiresAt: number } | null = null;
+
+function parseGeminiVersionScore(modelId: string): number {
+  const m = modelId.match(/^gemini-(\d+)(?:\.(\d+))?/i);
+  if (!m) return 0;
+  const major = Number(m[1]) || 0;
+  const minor = Number(m[2]) || 0;
+  return major * 100 + minor;
+}
+
+function isEligibleTextGenModel(modelId: string, supportedActions?: string[]): boolean {
+  const id = modelId.toLowerCase();
+  if (!id.startsWith("gemini-")) return false;
+  if (/(embed|tts|image|nano-banana|omni|genie|veo|lyria|robotics|transcribe|decision|aqa|customtools)/.test(id)) {
+    return false;
+  }
+  if (Array.isArray(supportedActions) && supportedActions.length > 0) {
+    return supportedActions.some(a => a === "generateContent" || a === "interactions");
+  }
+  return true;
+}
+
+async function discoverLiveCandidates(
+  ai: GoogleGenAI,
+  tier: "fast" | "reasoning",
+  excludeModels: Set<string>
+): Promise<ModelCandidate[]> {
+  try {
+    const pager = await ai.models.list({ config: { pageSize: 100 } });
+    const scored: { model: string; score: number }[] = [];
+
+    for await (const entry of pager) {
+      const rawName = entry?.name || "";
+      const id = rawName.replace(/^models\//, "").trim();
+      if (!id || excludeModels.has(id)) continue;
+      if (!isEligibleTextGenModel(id, entry?.supportedActions)) continue;
+
+      const lower = id.toLowerCase();
+      let score = parseGeminiVersionScore(lower) * 10;
+
+      if (tier === "fast") {
+        if (lower.includes("flash-lite-latest")) score += 800;
+        else if (lower.includes("flash-lite")) score += 600;
+        else if (lower.includes("flash")) score += 400;
+        else if (lower.includes("hydrogen")) score += 350;
+        else if (lower.includes("argon")) score += 250;
+      } else {
+        if (lower.includes("hydrogen")) score += 650;
+        else if (lower.includes("flash-latest") && !lower.includes("lite")) score += 620;
+        else if (lower.includes("flash") && !lower.includes("lite")) score += 600;
+        else if (lower.includes("argon") || lower.includes("neon")) score += 500;
+        else if (lower.includes("flash-lite")) score += 300;
+      }
+
+      if (/(preview|exp)/.test(lower)) score -= 40;
+      scored.push({ model: id, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 6).map(item => ({
+      model: item.model,
+      thinkingLevel: "low" as const,
+    }));
+  } catch (err: any) {
+    console.warn("[compass] Live model discovery failed:", err?.message || err);
+    return [];
+  }
+}
 
 function getApiKey(): string {
   const envKey =
@@ -107,6 +179,45 @@ function parseJsonResponse(rawText: string): any {
 
 type InteractionInput = Interactions.Content | Array<Interactions.Content> | Array<Interactions.Step> | string;
 
+async function invokeCandidate(
+  ai: GoogleGenAI,
+  candidate: ModelCandidate,
+  params: {
+    input: InteractionInput;
+    systemInstruction?: string;
+    schema?: { [k: string]: any };
+    expectJson: boolean;
+    maxOutputTokens?: number;
+  },
+  omitThinking = false
+): Promise<{ outputText: string; usedThinking: ModelCandidate["thinkingLevel"] }> {
+  const genConfig: Record<string, any> = {};
+  if (!omitThinking) genConfig.thinking_level = candidate.thinkingLevel;
+  if (params.maxOutputTokens) genConfig.max_output_tokens = params.maxOutputTokens;
+
+  const interaction = await ai.interactions.create({
+    model: candidate.model,
+    input: params.input,
+    store: false,
+    ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
+    ...(Object.keys(genConfig).length > 0 ? { generation_config: genConfig } : {}),
+    ...(params.expectJson
+      ? {
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            ...(params.schema ? { schema: params.schema } : {}),
+          },
+        }
+      : {}),
+  });
+
+  return {
+    outputText: extractInteractionText(interaction),
+    usedThinking: candidate.thinkingLevel,
+  };
+}
+
 async function runInteractionWithFallback(
   ai: GoogleGenAI,
   params: {
@@ -118,45 +229,93 @@ async function runInteractionWithFallback(
     tier: "fast" | "reasoning";
   }
 ): Promise<string> {
+  const now = Date.now();
   const baseChain = params.tier === "reasoning" ? REASONING_CANDIDATES : FAST_CANDIDATES;
-  const sticky = params.tier === "reasoning" ? stickyReasoningModel : stickyFastModel;
-  const candidates = sticky
-    ? [...baseChain.filter(c => c.model === sticky), ...baseChain.filter(c => c.model !== sticky)]
-    : baseChain;
+  const envOverride = (
+    params.tier === "reasoning" ? process.env.AI_REASONING_MODEL : process.env.AI_FAST_MODEL
+  )?.trim();
+
+  const stickyEntry = params.tier === "reasoning" ? stickyReasoning : stickyFast;
+  const activeSticky = stickyEntry && stickyEntry.expiresAt > now ? stickyEntry : null;
+
+  const ordered: ModelCandidate[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (c: ModelCandidate) => {
+    if (!c.model || seen.has(c.model)) return;
+    seen.add(c.model);
+    ordered.push(c);
+  };
+
+  if (envOverride) {
+    pushUnique({
+      model: envOverride,
+      thinkingLevel: params.tier === "fast" ? "minimal" : "low",
+    });
+  }
+  if (activeSticky) {
+    pushUnique({ model: activeSticky.model, thinkingLevel: activeSticky.thinkingLevel });
+  }
+  for (const c of baseChain) pushUnique(c);
+
+  const tryCandidate = async (candidate: ModelCandidate): Promise<string> => {
+    const saveSticky = (thinkingLevel: ModelCandidate["thinkingLevel"]) => {
+      const nextSticky = {
+        model: candidate.model,
+        thinkingLevel,
+        expiresAt: Date.now() + STICKY_TTL_MS,
+      };
+      if (params.tier === "reasoning") stickyReasoning = nextSticky;
+      else stickyFast = nextSticky;
+    };
+
+    try {
+      const { outputText, usedThinking } = await invokeCandidate(ai, candidate, params);
+      saveSticky(usedThinking);
+      return outputText;
+    } catch (err: any) {
+      const msg = String(err?.message || err || "");
+      // If a "-latest" alias or custom model rejects thinking_level="minimal", retry safely with "low" then default
+      if (candidate.thinkingLevel === "minimal" && /thinking/i.test(msg)) {
+        try {
+          const { outputText } = await invokeCandidate(ai, { model: candidate.model, thinkingLevel: "low" }, params);
+          saveSticky("low");
+          return outputText;
+        } catch (lowErr: any) {
+          if (/thinking/i.test(String(lowErr?.message || lowErr || ""))) {
+            const { outputText } = await invokeCandidate(ai, candidate, params, true);
+            saveSticky("low");
+            return outputText;
+          }
+          throw lowErr;
+        }
+      }
+      if (/thinking/i.test(msg)) {
+        const { outputText } = await invokeCandidate(ai, candidate, params, true);
+        saveSticky(candidate.thinkingLevel);
+        return outputText;
+      }
+      throw err;
+    }
+  };
 
   let lastErr: any = null;
-  for (const candidate of candidates) {
+  for (const candidate of ordered) {
     try {
-      const interaction = await ai.interactions.create({
-        model: candidate.model,
-        input: params.input,
-        store: false,
-        ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
-        generation_config: {
-          thinking_level: candidate.thinkingLevel,
-          ...(params.maxOutputTokens ? { max_output_tokens: params.maxOutputTokens } : {}),
-        },
-        ...(params.expectJson
-          ? {
-              response_format: {
-                type: "text",
-                mime_type: "application/json",
-                ...(params.schema ? { schema: params.schema } : {}),
-              },
-            }
-          : {}),
-      });
-
-      const outputText = extractInteractionText(interaction);
-      if (params.tier === "reasoning") {
-        stickyReasoningModel = candidate.model;
-      } else {
-        stickyFastModel = candidate.model;
-      }
-      return outputText;
+      return await tryCandidate(candidate);
     } catch (err: any) {
       lastErr = err;
       console.warn(`[compass] Model ${candidate.model} (${candidate.thinkingLevel}) error:`, err?.message || err);
+    }
+  }
+
+  // Self-healing fallback: query live Gemini catalog via ai.models.list() if all configured models failed
+  const discovered = await discoverLiveCandidates(ai, params.tier, seen);
+  for (const candidate of discovered) {
+    try {
+      return await tryCandidate(candidate);
+    } catch (err: any) {
+      lastErr = err;
+      console.warn(`[compass] Discovered model ${candidate.model} error:`, err?.message || err);
     }
   }
 
