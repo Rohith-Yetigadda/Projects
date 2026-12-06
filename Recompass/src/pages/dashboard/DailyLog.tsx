@@ -143,7 +143,7 @@ export function parseQuantityMultiplier(quantity: string, foodName = ""): number
   return 1.0;
 }
 
-// ─── Pure Gemini AI Food Portion Profiles & Multi-tier Caching ────────────────
+// ─── Ephemeral In-Session Cache & Mess Container Sizing ──────────────────────
 export interface FoodPortionProfile {
   cleanName: string;
   category: string;
@@ -152,51 +152,46 @@ export interface FoodPortionProfile {
   estimatedMacros?: { calories: number; protein: number; carbs: number; fats: number };
 }
 
-export const PORTION_CACHE_KEY_PREFIX = "recompass_portion_v5_";
+// Ephemeral in-memory maps (current browser tab only — zero fake macros, zero DB persistence)
 const PORTION_MEMORY_CACHE = new Map<string, FoodPortionProfile>();
+const MACRO_MEMORY_CACHE = new Map<string, { calories: number; protein: number; carbs: number; fats: number; name?: string }>();
 
-// Invalidate any legacy profiles containing "bowl", "katori", generic "half portion", or mismatching units
-export function isObsoleteProfile(p: FoodPortionProfile | null | undefined, foodName = ""): boolean {
-  if (!p || !p.presets || !Array.isArray(p.presets) || p.presets.length === 0) return true;
-  if (p.category === "bowl") return true;
-  if (p.presets.some(preset => /bowl|katori|half portion/i.test(preset))) return true;
-  if (p.category === "portion" && p.presets.includes("half portion")) return true;
-  // Invalidate any serving presets with inaccurate gram guesses like (~150g)
-  if (p.presets.some(preset => /serving\s*\(~\d+g\)/i.test(preset))) return true;
-  const lower = (foodName || p.cleanName || "").toLowerCase();
-  // Rice items MUST use paddle!
-  if (/\b(rice|biryani|pulao|pulav|khichdi|fried rice)\b/.test(lower) && p.category !== "paddle") return true;
-  // Curries/dals MUST use ladle!
-  if (/\b(dal|sambar|rasam|kadhi|curry|gravy)\b/.test(lower) && p.category !== "ladle") return true;
-  // Beverages/liquids MUST use cup/mug with ml!
-  if (/\b(milk|tea|chai|coffee|lassi|chaas|juice|shake)\b/.test(lower) && p.category !== "cup/mug") return true;
-  return false;
-}
-
-// Auto-purge outdated portion cache entries from previous versions
+// Purge any legacy client-side portion/macro/classifier storage entries
 try {
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
-    if (k && (k.startsWith("recompass_portion_v1_") || k.startsWith("recompass_portion_v2_") || k.startsWith("recompass_portion_v3_") || k.startsWith("recompass_portion_v4_"))) {
+    if (
+      k &&
+      (k.startsWith("recompass_portion_v") ||
+        k.startsWith("recompass_macros_v") ||
+        k === "recompass_food_classifications")
+    ) {
       localStorage.removeItem(k);
     }
   }
 } catch {}
 
+// Invalidate profiles containing banned units ("bowl"/"katori") or mismatched containers
+export function isObsoleteProfile(p: FoodPortionProfile | null | undefined, foodName = ""): boolean {
+  if (!p || !p.presets || !Array.isArray(p.presets) || p.presets.length === 0) return true;
+  if (p.category === "bowl") return true;
+  if (p.presets.some(preset => /bowl|katori|half portion/i.test(preset))) return true;
+  if (p.category === "portion" && p.presets.includes("half portion")) return true;
+  if (p.presets.some(preset => /serving\s*\(~\d+g\)/i.test(preset))) return true;
+  const lower = (foodName || p.cleanName || "").toLowerCase();
+  if (/\b(rice|biryani|pulao|pulav|khichdi|fried rice)\b/.test(lower) && p.category !== "paddle") return true;
+  if (/\b(dal|sambar|rasam|kadhi|curry|gravy)\b/.test(lower) && p.category !== "ladle") return true;
+  if (/\b(milk|tea|chai|coffee|lassi|chaas|juice|shake)\b/.test(lower) && p.category !== "cup/mug") return true;
+  return false;
+}
+
 /**
- * 0ms Instant Deterministic Mess Portion Classifier
- * Eliminates all "bowls", replacing them with real mess hall units:
- * - ladles (with ml) for liquid gravies, curries, dals, sambar, curd
- * - cups / mugs (with ml) for milk, tea, coffee, lassi, chaas, juices, shakes
- * - paddles (with grams) for rice, pulao, biryani, khichdi
- * - pieces for rotis, chapatis, parathas, puris, dosas, idlis, eggs, bread, snacks
- * - servings (with grams) for dry sabzi, bhurji, poha, upma, noodles
+ * UI-Only Mess Container Classifier (zero synthetic macros — returns utensil presets only).
  */
 export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
   const clean = cleanFoodName(foodName);
   const lower = clean.toLowerCase();
 
-  // 1. BEVERAGES / DRINKS / LIQUIDS (Strictly ml with cup or mug size!)
   if (/\b(milk|tea|chai|coffee|lassi|chaas|buttermilk|juice|shake|smoothie|badam milk|bournvita|horlicks|water)\b/.test(lower)) {
     const isTeaOrCoffee = /\b(tea|chai|coffee)\b/.test(lower);
     return {
@@ -204,24 +199,18 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
       category: "cup/mug",
       defaultQuantity: isTeaOrCoffee ? "1 cup (150ml)" : "1 mug (250ml)",
       presets: ["1 cup (150ml)", "1 mug (250ml)", "1 big mug (300ml)", "half cup (75ml)", "half mug (125ml)"],
-      estimatedMacros: isTeaOrCoffee
-        ? { calories: 80, protein: 2, carbs: 10, fats: 3 }
-        : { calories: 150, protein: 7.5, carbs: 12, fats: 7.5 },
     };
   }
 
-  // 2. LIQUID CURRIES / DALS / SAMBAR / GRAVIES / SOUPS (Strictly ladles with ml data)
   if (/\b(dal|sambar|rasam|kadhi|curry|gravy|soup|shorba|saag|rajma|chole|chana masala|salan|korma|paneer butter masala|butter chicken|egg curry|chicken curry|mutton curry|fish curry)\b/.test(lower)) {
     return {
       cleanName: clean,
       category: "ladle",
       defaultQuantity: "1 ladle (~100ml)",
       presets: ["1 ladle (~100ml)", "2 ladles (~200ml)", "3 ladles (~300ml)", "half ladle (~50ml)"],
-      estimatedMacros: { calories: 130, protein: 5.5, carbs: 14, fats: 5 },
     };
   }
 
-  // 3. RICE ITEMS (Check before curd/eggs so "Curd Rice" and "Egg Fried Rice" stay rice paddles!)
   const isRice = /\b(rice|pulao|pulav|biryani|khichdi|fried rice|jeera rice|curd rice)\b/.test(lower);
   if (isRice) {
     return {
@@ -229,22 +218,18 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
       category: "paddle",
       defaultQuantity: "1 paddle (~150g)",
       presets: ["1 paddle (~150g)", "2 paddles (~300g)", "3 paddles (~450g)", "half paddle (~75g)"],
-      estimatedMacros: { calories: 200, protein: 4, carbs: 44, fats: 1 },
     };
   }
 
-  // 4. CURD / DAHI / RAITA (Strictly ladle in mess)
   if (/\b(curd|dahi|raita|boondi raita|cucumber raita|yogurt)\b/.test(lower)) {
     return {
       cleanName: clean,
       category: "ladle",
       defaultQuantity: "1 ladle (~100ml)",
       presets: ["1 ladle (~100ml)", "2 ladles (~200ml)", "3 ladles (~300ml)", "half ladle (~50ml)"],
-      estimatedMacros: { calories: 75, protein: 4, carbs: 5, fats: 4 },
     };
   }
 
-  // 5. DISCRETE BREADS / EGGS / SNACKS / SWEETS (Counted strictly in pieces)
   if (/\b(roti|rotis|chapati|chapatis|phulka|phulkas|paratha|parathas|naan|naans|puri|puris|poori|pooris|bhatura|bhature|kulcha|kulchas|idli|idlis|dosa|dosas|uttapam|vada|vadas|egg|eggs|boiled egg|boiled eggs|omelette|omlet|bread|toast|banana|bananas|apple|apples|orange|oranges|samosa|samosas|cutlet|cutlets|kachori|patties|puff|puffs|roll|rolls|sandwich|sandwiches|biscuit|biscuits|cookie|cookies|gulab jamun|rasgulla|laddu|ladoo|jalebi|barfi|sweet|sweets)\b/.test(lower)) {
     const isMultiDefault = /\b(roti|rotis|chapati|chapatis|phulka|phulkas|puri|puris|poori|pooris|idli|idlis|bread|toast)\b/.test(lower);
     return {
@@ -252,52 +237,33 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
       category: "piece",
       defaultQuantity: isMultiDefault ? "2 pieces" : "1 piece",
       presets: ["1 piece", "2 pieces", "3 pieces", "4 pieces", "half piece"],
-      estimatedMacros: { calories: 120, protein: 3.5, carbs: 20, fats: 2.5 },
     };
   }
 
-  // 6. SLICEABLE FRUITS / FOODS (Counted in slices)
   if (/\b(watermelon|papaya|pineapple|melon|muskmelon|pizza)\b/.test(lower)) {
     return {
       cleanName: clean,
       category: "slice",
       defaultQuantity: "1 slice",
       presets: ["1 slice", "2 slices", "3 slices", "half slice"],
-      estimatedMacros: { calories: 50, protein: 1, carbs: 12, fats: 0.2 },
     };
   }
 
-  // 7. CONDIMENTS / SPREADS / BUTTER (Counted in tbsp/tsp)
   if (/\b(butter|ghee|jam|pickle|achar|chutney|peanut butter|honey|sugar|sauce|mayo|mayonnaise)\b/.test(lower)) {
     return {
       cleanName: clean,
       category: "tbsp",
       defaultQuantity: "1 tbsp (~15g)",
       presets: ["1 tsp (~5g)", "1 tbsp (~15g)", "2 tbsp (~30g)", "half tsp"],
-      estimatedMacros: { calories: 75, protein: 0.5, carbs: 4, fats: 6 },
     };
   }
 
-  // 8. POWDERS / PROTEIN (Counted in scoops)
   if (/\b(whey|protein powder|scoop|creatine)\b/.test(lower)) {
     return {
       cleanName: clean,
       category: "scoop",
       defaultQuantity: "1 scoop (~30g)",
       presets: ["1 scoop (~30g)", "half scoop (~15g)", "2 scoops (~60g)"],
-      estimatedMacros: { calories: 120, protein: 24, carbs: 2, fats: 1.5 },
-    };
-  }
-
-  // 9. NORMAL ITEMS: DRY SABZI / BHURJI / GRAINS / POHA / UPMA / CUSTOM RECIPES (Clean servings without misleading gram numbers)
-  const isDrySabziOrBhurji = /\b(sabzi|bhaji|bhurji|fry|sukha|aloo|gobi|bhindi|beans|cabbage|capsicum|baingan|matar|dry)\b/.test(lower);
-  if (isDrySabziOrBhurji) {
-    return {
-      cleanName: clean,
-      category: "serving",
-      defaultQuantity: "1 serving",
-      presets: ["1 serving", "half serving", "2 servings", "3 servings"],
-      estimatedMacros: { calories: 140, protein: 4, carbs: 16, fats: 7 },
     };
   }
 
@@ -306,7 +272,6 @@ export function inferFoodPortionDefaults(foodName: string): FoodPortionProfile {
     category: "serving",
     defaultQuantity: "1 serving",
     presets: ["1 serving", "half serving", "2 servings", "3 servings"],
-    estimatedMacros: { calories: 180, protein: 5, carbs: 30, fats: 5 },
   };
 }
 
@@ -355,168 +320,73 @@ export function getCachedPortionProfile(foodName: string): FoodPortionProfile | 
 
   if (PORTION_MEMORY_CACHE.has(key)) {
     const mem = PORTION_MEMORY_CACHE.get(key)!;
-    if (isObsoleteProfile(mem, key)) {
+    if (isObsoleteProfile(mem, key) || !mem.estimatedMacros) {
       PORTION_MEMORY_CACHE.delete(key);
     } else {
       return mem;
     }
   }
-  try {
-    const local = localStorage.getItem(PORTION_CACHE_KEY_PREFIX + key);
-    if (local) {
-      const parsed: FoodPortionProfile = JSON.parse(local);
-      if (isObsoleteProfile(parsed, key)) {
-        localStorage.removeItem(PORTION_CACHE_KEY_PREFIX + key);
-      } else {
-        PORTION_MEMORY_CACHE.set(key, parsed);
-        return parsed;
-      }
-    }
-  } catch {}
   return null;
-}
-
-export async function batchClassifyFoodPortions(foods: string[]): Promise<Record<string, FoodPortionProfile>> {
-  const cleanedFoods = Array.from(new Set(foods.map(cleanFoodName).filter(Boolean)));
-  const results: Record<string, FoodPortionProfile> = {};
-  const unclassified: string[] = [];
-
-  for (const food of cleanedFoods) {
-    const cached = getCachedPortionProfile(food);
-    if (cached) {
-      results[cleanFoodName(food)] = cached;
-    } else {
-      unclassified.push(food);
-    }
-  }
-
-  if (unclassified.length === 0) {
-    return results;
-  }
-
-  try {
-    const res = await fetch("/api/compass", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "batch_classify_food_portions", payload: { foods: unclassified } }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data && typeof data === "object" && !data.error) {
-        for (const rawName in data) {
-          const item = data[rawName];
-          if (item && item.presets && Array.isArray(item.presets)) {
-            const clean = cleanFoodName(rawName);
-            const key = clean.toLowerCase();
-            const defaults = inferFoodPortionDefaults(clean);
-
-            // Filter out any "bowl" mentions from AI
-            const cleanedPresets = item.presets
-              .filter((p: string) => !/bowl|katori/i.test(p))
-              .map((p: string) => p.replace(/\bbowl\b/gi, "serving"));
-
-            const finalPresets = cleanedPresets.length > 0 ? cleanedPresets : defaults.presets;
-            const finalCategory = item.category === "bowl" ? defaults.category : (item.category || defaults.category);
-            const finalDefault = /bowl/i.test(item.defaultQuantity) ? defaults.defaultQuantity : (item.defaultQuantity || finalPresets[0]);
-
-            const profile: FoodPortionProfile = {
-              cleanName: clean,
-              category: finalCategory,
-              defaultQuantity: finalDefault,
-              presets: finalPresets,
-              estimatedMacros: item.estimatedMacros ? sanitizeMacros(item.estimatedMacros) : defaults.estimatedMacros,
-            };
-            results[clean] = profile;
-            PORTION_MEMORY_CACHE.set(key, profile);
-            try { localStorage.setItem(PORTION_CACHE_KEY_PREFIX + key, JSON.stringify(profile)); } catch {}
-
-            if (profile.estimatedMacros) {
-              const defaultKey = `recompass_macros_v4_${(profile.defaultQuantity + " " + profile.cleanName).toLowerCase().trim()}`;
-              try {
-                localStorage.setItem(defaultKey, JSON.stringify({ ...profile.estimatedMacros, name: profile.cleanName.toUpperCase() }));
-              } catch {}
-            }
-          }
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("[batchClassifyFoodPortions] Error:", err);
-  }
-
-  // For any items that failed or timed out, apply instant mess defaults
-  for (const food of unclassified) {
-    const clean = cleanFoodName(food);
-    if (!results[clean]) {
-      const fallback = inferFoodPortionDefaults(clean);
-      results[clean] = fallback;
-      PORTION_MEMORY_CACHE.set(clean.toLowerCase(), fallback);
-    }
-  }
-
-  return results;
 }
 
 export async function getFoodPortionProfile(foodName: string): Promise<FoodPortionProfile> {
   const cleaned = cleanFoodName(foodName);
   const key = cleaned.toLowerCase();
-  
+
   const cached = getCachedPortionProfile(key);
   if (cached) return cached;
 
   const defaults = inferFoodPortionDefaults(cleaned);
 
-  try {
-    const batchRes = await batchClassifyFoodPortions([cleaned]);
-    if (batchRes[cleaned] && !isObsoleteProfile(batchRes[cleaned], cleaned)) {
-      return batchRes[cleaned];
-    }
+  const res = await fetch("/api/compass", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "classify_food_portion", payload: { foodName: cleaned } }),
+  });
 
-    const res = await fetch("/api/compass", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "classify_food_portion", payload: { foodName: cleaned } }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data && !data.error && Array.isArray(data.presets) && data.presets.length > 0) {
-        const cleanedPresets = data.presets
-          .filter((p: string) => !/bowl|katori/i.test(p))
-          .map((p: string) => p.replace(/\bbowl\b/gi, "serving"));
-
-        const finalPresets = cleanedPresets.length > 0 ? cleanedPresets : defaults.presets;
-        const finalCategory = data.category === "bowl" ? defaults.category : (data.category || defaults.category);
-        const finalDefault = /bowl/i.test(data.defaultQuantity) ? defaults.defaultQuantity : (data.defaultQuantity || finalPresets[0]);
-
-        const profile: FoodPortionProfile = {
-          cleanName: data.cleanName || cleaned,
-          category: finalCategory,
-          defaultQuantity: finalDefault,
-          presets: finalPresets,
-          estimatedMacros: data.estimatedMacros ? sanitizeMacros(data.estimatedMacros) : defaults.estimatedMacros,
-        };
-        PORTION_MEMORY_CACHE.set(key, profile);
-        try { localStorage.setItem(PORTION_CACHE_KEY_PREFIX + key, JSON.stringify(profile)); } catch {}
-        
-        if (profile.estimatedMacros) {
-          const defaultKey = `recompass_macros_v4_${(profile.defaultQuantity + " " + profile.cleanName).toLowerCase().trim()}`;
-          try {
-            localStorage.setItem(defaultKey, JSON.stringify({ ...profile.estimatedMacros, name: profile.cleanName.toUpperCase() }));
-          } catch {}
-        }
-
-        return profile;
-      }
-    }
-  } catch (err) {
-    console.warn("[getFoodPortionProfile] AI portion classification failed:", err);
+  if (!res.ok) {
+    throw new Error("PORTION_PROFILE_FAILED");
   }
 
-  PORTION_MEMORY_CACHE.set(key, defaults);
-  try { localStorage.setItem(PORTION_CACHE_KEY_PREFIX + key, JSON.stringify(defaults)); } catch {}
-  return defaults;
+  const data = await res.json();
+  if (!data || data.error) {
+    throw new Error(data?.error || "PORTION_PROFILE_FAILED");
+  }
+
+  const rawPresets = Array.isArray(data.presets) ? data.presets : [];
+  const cleanedPresets = rawPresets
+    .filter((p: string) => !/bowl|katori/i.test(p))
+    .map((p: string) => p.replace(/\bbowl\b/gi, "serving"));
+
+  const finalPresets = cleanedPresets.length > 0 ? cleanedPresets : defaults.presets;
+  const finalCategory = data.category === "bowl" ? defaults.category : (data.category || defaults.category);
+  const finalDefault =
+    !data.defaultQuantity || /bowl/i.test(data.defaultQuantity)
+      ? defaults.defaultQuantity
+      : data.defaultQuantity;
+
+  const rawMacros = data.estimatedMacros ?? data.estimatedmacros;
+  if (!rawMacros) {
+    throw new Error("MISSING_ESTIMATED_MACROS");
+  }
+
+  const macros = sanitizeMacros(rawMacros);
+  const profile: FoodPortionProfile = {
+    cleanName: data.cleanName || data.cleanname || cleaned,
+    category: finalCategory,
+    defaultQuantity: finalDefault,
+    presets: finalPresets,
+    estimatedMacros: macros,
+  };
+
+  PORTION_MEMORY_CACHE.set(key, profile);
+  const macroKey = `${profile.defaultQuantity} ${cleaned}`.toLowerCase().trim();
+  MACRO_MEMORY_CACHE.set(macroKey, {
+    ...macros,
+    name: profile.cleanName.toUpperCase(),
+  });
+
+  return profile;
 }
 
 export function getQuickPortionPresets(foodName: string): { category: string; defaultUnit: string; presets: string[] } {
@@ -539,87 +409,66 @@ export function getQuickPortionPresets(foodName: string): { category: string; de
   };
 }
 
-// ─── Pure Gemini AI Macro Estimation with Multi-tier Cache ────────────────────
+// ─── Pure Live Gemini AI Macro Estimation (Zero Fake Fallbacks) ─────────────
 async function estimateMacros(foodName: string, quantity: string, isCustom = false) {
   const cleanedName = cleanFoodName(foodName);
   const queryStr = (quantity ? `${quantity} ${cleanedName}` : cleanedName).trim();
-  const cacheKey = "recompass_macros_v4_" + queryStr.toLowerCase();
+  const cacheKey = queryStr.toLowerCase();
 
-  // Multi-tier cache check (memory + sessionStorage + localStorage)
-  try {
-    const cached = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
-    if (cached) {
-      return JSON.parse(cached);
-    }
-  } catch {}
-
-  // 1. Live Gemini AI Macro Estimation
-  try {
-    const res = await fetch("/api/compass", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "estimate_macros", payload: { foodName: queryStr } }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data && !data.error && (data.calories !== undefined || data.kcal !== undefined || data.macronutrients || data.energy_kcal !== undefined)) {
-        const rawCals = Number(data.calories ?? data.kcal ?? data.energy_kcal ?? data.macronutrients?.calories ?? 0);
-        const rawProt = Number(data.protein ?? data.protein_g ?? data.macronutrients?.protein_g ?? data.macronutrients?.protein ?? 0);
-        const rawCarb = Number(data.carbs ?? data.carbohydrates ?? data.carbohydrates_g ?? data.carbs_g ?? data.macronutrients?.carbohydrates_g ?? 0);
-        const rawFat  = Number(data.fats ?? data.fat ?? data.total_fat_g ?? data.fat_g ?? data.macronutrients?.total_fat_g ?? 0);
-
-        const sanitized = sanitizeMacros({
-          calories: rawCals,
-          protein:  rawProt,
-          carbs:    rawCarb,
-          fats:     rawFat,
-        });
-
-        const result = {
-          ...sanitized,
-          name: data.name || cleanedName.toUpperCase()
-        };
-
-        try {
-          localStorage.setItem(cacheKey, JSON.stringify(result));
-          sessionStorage.setItem(cacheKey, JSON.stringify(result));
-        } catch {}
-
-        return result;
-      }
-      if (data?.error === "INVALID_FOOD" && isCustom) {
-        throw new Error("INVALID_FOOD");
-      }
-    }
-  } catch (err: any) {
-    if (err?.message === "INVALID_FOOD") throw err;
-    console.warn("[estimateMacros] AI estimation API error or network issue:", err);
-  }
-
-  // 2. Custom gibberish rejection
   if (isCustom && cleanedName.length > 0 && !/[a-zA-Z]{2,}/.test(cleanedName)) {
     throw new Error("INVALID_FOOD");
   }
 
-  // 3. Resilient AI-derived baseline scaling (Zero hardcoded food dictionaries)
-  const portionProfile = getCachedPortionProfile(cleanedName);
-  const baseMacros = portionProfile?.estimatedMacros || { calories: 160, protein: 5.5, carbs: 22, fats: 5.5 };
-  const multiplier = parseQuantityMultiplier(quantity, cleanedName);
+  const memHit = MACRO_MEMORY_CACHE.get(cacheKey);
+  if (memHit) {
+    return memHit;
+  }
 
-  const calculated = {
-    calories: Math.max(10, Math.round(baseMacros.calories * multiplier)),
-    protein: Math.max(0, Math.round(baseMacros.protein * multiplier * 10) / 10),
-    carbs: Math.max(0, Math.round(baseMacros.carbs * multiplier * 10) / 10),
-    fats: Math.max(0, Math.round(baseMacros.fats * multiplier * 10) / 10),
-    name: cleanedName.toUpperCase()
-  };
+  const res = await fetch("/api/compass", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "estimate_macros", payload: { foodName: queryStr } }),
+  });
 
-  try {
-    sessionStorage.setItem(cacheKey, JSON.stringify(calculated));
-  } catch {}
+  if (!res.ok) {
+    throw new Error("AI_ESTIMATION_FAILED");
+  }
 
-  return calculated;
+  const data = await res.json();
+  if (data?.error === "INVALID_FOOD") {
+    throw new Error("INVALID_FOOD");
+  }
+
+  if (
+    data &&
+    !data.error &&
+    (data.calories !== undefined ||
+      data.kcal !== undefined ||
+      data.macronutrients ||
+      data.energy_kcal !== undefined)
+  ) {
+    const rawCals = Number(data.calories ?? data.kcal ?? data.energy_kcal ?? data.macronutrients?.calories ?? 0);
+    const rawProt = Number(data.protein ?? data.protein_g ?? data.macronutrients?.protein_g ?? data.macronutrients?.protein ?? 0);
+    const rawCarb = Number(data.carbs ?? data.carbohydrates ?? data.carbohydrates_g ?? data.carbs_g ?? data.macronutrients?.carbohydrates_g ?? 0);
+    const rawFat  = Number(data.fats ?? data.fat ?? data.total_fat_g ?? data.fat_g ?? data.macronutrients?.total_fat_g ?? 0);
+
+    const sanitized = sanitizeMacros({
+      calories: rawCals,
+      protein:  rawProt,
+      carbs:    rawCarb,
+      fats:     rawFat,
+    });
+
+    const result = {
+      ...sanitized,
+      name: data.name || cleanedName.toUpperCase()
+    };
+
+    MACRO_MEMORY_CACHE.set(cacheKey, result);
+    return result;
+  }
+
+  throw new Error("AI_ESTIMATION_FAILED");
 }
 
 async function analyzePlate(
@@ -655,109 +504,130 @@ async function analyzePlate(
   }
 }
 
-// ─── Dynamic Quantity Picker with Pure Gemini AI Portioning ──────────
-// ─── Dynamic Quantity Picker with Pure Gemini AI Portioning ──────────
+// ─── Dynamic Quantity Picker with Live Gemini AI Portioning ──────────
 function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; onConfirm: (q: string, precalculatedMacros?: any) => void; onCancel: () => void }) {
   const cleaned = cleanFoodName(foodName);
   const [profile, setProfile] = useState<FoodPortionProfile>(() => getCachedPortionProfile(cleaned) || inferFoodPortionDefaults(cleaned));
-  const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(!getCachedPortionProfile(cleaned));
+  const [isLoadingProfile, setIsLoadingProfile] = useState<boolean>(() => !getCachedPortionProfile(cleaned));
 
   const presets = profile.presets;
   const [custom, setCustom] = useState("");
   const initialQty = profile.defaultQuantity || presets[0] || "1 serving";
   const [selected, setSelected] = useState<string>(initialQty);
 
-  const [liveMacros, setLiveMacros] = useState<{ calories: number; protein: number; carbs: number; fats: number } | null>(() => {
-    const base = profile.estimatedMacros;
-    if (!base) return null;
-    const queryStr = `${initialQty} ${cleaned}`.trim();
-    const cacheKey = "recompass_macros_v4_" + queryStr.toLowerCase();
-    try {
-      const cached = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
-      if (cached) return JSON.parse(cached);
-    } catch {}
-    const mult = parseQuantityMultiplier(initialQty, cleaned);
-    return {
-      calories: Math.max(10, Math.round(base.calories * mult)),
-      protein: Math.max(0, Math.round(base.protein * mult * 10) / 10),
-      carbs: Math.max(0, Math.round(base.carbs * mult * 10) / 10),
-      fats: Math.max(0, Math.round(base.fats * mult * 10) / 10),
-    };
+  const [liveMacros, setLiveMacros] = useState<{ calories: number; protein: number; carbs: number; fats: number; name?: string } | null>(() => {
+    const cachedProf = getCachedPortionProfile(cleaned);
+    if (cachedProf?.estimatedMacros) {
+      const cacheKey = `${initialQty} ${cleaned}`.toLowerCase().trim();
+      return MACRO_MEMORY_CACHE.get(cacheKey) || cachedProf.estimatedMacros;
+    }
+    return null;
   });
   const [estimating, setEstimating] = useState(false);
+  const [macroError, setMacroError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
-  // Asynchronously fetch tailored AI portion presets if not cached
+  // Single fast Gemini call to load tailored portion presets + baseline macros
   useEffect(() => {
     let isCurrent = true;
-    if (!getCachedPortionProfile(cleaned)) {
-      setIsLoadingProfile(true);
-      getFoodPortionProfile(cleaned)
-        .then(p => {
-          if (!isCurrent) return;
-          setProfile(p);
-          setIsLoadingProfile(false);
-          const def = p.defaultQuantity || p.presets[0] || "1 serving";
-          setSelected(prev => ((p.presets || []).includes(prev) ? prev : def));
-        })
-        .catch(() => {
-          if (isCurrent) setIsLoadingProfile(false);
-        });
+    const cached = getCachedPortionProfile(cleaned);
+    if (cached?.estimatedMacros) {
+      setProfile(cached);
+      setIsLoadingProfile(false);
+      setMacroError(null);
+      const def = cached.defaultQuantity || cached.presets[0] || "1 serving";
+      setSelected(prev => ((cached.presets || []).includes(prev) ? prev : def));
+      setLiveMacros(MACRO_MEMORY_CACHE.get(`${def} ${cleaned}`.toLowerCase().trim()) || cached.estimatedMacros);
+      return;
     }
-    return () => { isCurrent = false; };
-  }, [cleaned]);
 
-  // Live macro calculation preview: 0ms instant multiplier scaling + debounced AI verification
+    setIsLoadingProfile(true);
+    setMacroError(null);
+    getFoodPortionProfile(cleaned)
+      .then(p => {
+        if (!isCurrent) return;
+        setProfile(p);
+        setIsLoadingProfile(false);
+        const def = p.defaultQuantity || p.presets[0] || "1 serving";
+        setSelected(prev => ((p.presets || []).includes(prev) ? prev : def));
+        if (p.estimatedMacros) {
+          setLiveMacros({ ...p.estimatedMacros, name: (p.cleanName || cleaned).toUpperCase() });
+        }
+      })
+      .catch(err => {
+        if (!isCurrent) return;
+        setIsLoadingProfile(false);
+        setMacroError(
+          err?.message === "INVALID_FOOD"
+            ? "Could not recognize this item as food."
+            : "Failed to estimate macros from Gemini. Tap retry."
+        );
+      });
+    return () => { isCurrent = false; };
+  }, [cleaned, retryNonce]);
+
+  // Live Gemini recalculation only when portion changes away from cached/default quantity
   useEffect(() => {
     const activeQty = custom.trim() || selected;
     if (!activeQty) return;
 
-    // 1. Check instant cache first (0ms)
-    const queryStr = `${activeQty} ${cleaned}`.trim();
-    const cacheKey = "recompass_macros_v4_" + queryStr.toLowerCase();
-    try {
-      const cached = localStorage.getItem(cacheKey) || sessionStorage.getItem(cacheKey);
-      if (cached) {
-        setLiveMacros(JSON.parse(cached));
-        return;
-      }
-    } catch {}
-
-    // 2. 0ms instant visual update using AI baseline & mathematical multiplier
-    const currentBase = profile?.estimatedMacros;
-    if (currentBase) {
-      const mult = parseQuantityMultiplier(activeQty, cleaned);
-      const instant = {
-        calories: Math.max(10, Math.round(currentBase.calories * mult)),
-        protein: Math.max(0, Math.round(currentBase.protein * mult * 10) / 10),
-        carbs: Math.max(0, Math.round(currentBase.carbs * mult * 10) / 10),
-        fats: Math.max(0, Math.round(currentBase.fats * mult * 10) / 10),
-      };
-      setLiveMacros(instant);
+    const queryStr = `${activeQty} ${cleaned}`.toLowerCase().trim();
+    const memHit = MACRO_MEMORY_CACHE.get(queryStr);
+    if (memHit) {
+      setMacroError(null);
+      setLiveMacros(memHit);
+      return;
     }
 
-    // 3. Debounced AI verification & precision refinement
+    // Wait for initial single profile call when still on initial preset (avoids duplicate Gemini calls)
+    if (isLoadingProfile && !custom.trim()) return;
+
     let isCurrent = true;
+    setMacroError(null);
+
+    // Show scaled preview while live Gemini calculation refines exact value
+    if (profile.estimatedMacros) {
+      const mult = parseQuantityMultiplier(activeQty, cleaned);
+      setLiveMacros({
+        calories: Math.max(1, Math.round(profile.estimatedMacros.calories * mult)),
+        protein: Math.max(0, Math.round(profile.estimatedMacros.protein * mult * 10) / 10),
+        carbs: Math.max(0, Math.round(profile.estimatedMacros.carbs * mult * 10) / 10),
+        fats: Math.max(0, Math.round(profile.estimatedMacros.fats * mult * 10) / 10),
+      });
+    }
+
     const timer = setTimeout(async () => {
       setEstimating(true);
       try {
         const macros = await estimateMacros(cleaned, activeQty);
-        if (isCurrent && macros) setLiveMacros(macros);
-      } catch {
-        // Instant values already displayed
+        if (isCurrent && macros) {
+          setLiveMacros(macros);
+          setMacroError(null);
+        }
+      } catch (err: any) {
+        if (isCurrent && !profile.estimatedMacros) {
+          setMacroError(
+            err?.message === "INVALID_FOOD"
+              ? "Could not recognize that item as food."
+              : "Failed to reach Gemini. Tap retry."
+          );
+        }
       } finally {
         if (isCurrent) setEstimating(false);
       }
-    }, 120);
+    }, 150);
 
     return () => {
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [cleaned, selected, custom, profile]);
+  }, [cleaned, selected, custom, profile, isLoadingProfile, retryNonce]);
 
   const confirm = () => {
     const qty = custom.trim() || selected;
-    if (qty) onConfirm(qty, liveMacros);
+    if (qty && liveMacros && !isLoadingProfile && !estimating) {
+      onConfirm(qty, liveMacros);
+    }
   };
 
   return (
@@ -769,13 +639,13 @@ function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; o
               <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-400">Select Portion</p>
               {isLoadingProfile && (
                 <span className="flex items-center gap-1 text-[9px] text-emerald-400/80 font-mono animate-pulse">
-                  <Sparkles className="w-2.5 h-2.5" /> AI Sizing
+                  <Sparkles className="w-2.5 h-2.5" /> Gemini AI
                 </span>
               )}
             </div>
             <p className="text-base font-bold text-white mt-0.5 capitalize">{cleaned}</p>
             <p className="text-[11px] text-white/40 capitalize">
-              {profile ? `${profile.category} portioning` : "AI adaptive portioning"}
+              {profile.category} portioning
             </p>
           </div>
           <button onClick={onCancel} className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors">
@@ -787,15 +657,29 @@ function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; o
         <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs">
           <span className="text-white/40 text-[11px] font-medium flex items-center gap-1.5">
             <Sparkles className="w-3 h-3 text-emerald-400" />
-            <span>AI Macro Estimate</span>
+            <span>Gemini Macro Estimate</span>
           </span>
-          {isLoadingProfile || !liveMacros ? (
+          {macroError ? (
+            <div className="flex items-center gap-2 text-[11px] text-rose-400">
+              <span className="truncate">{macroError}</span>
+              <button
+                type="button"
+                onClick={() => setRetryNonce(n => n + 1)}
+                className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 font-bold text-[10px] shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          ) : isLoadingProfile || !liveMacros ? (
             <span className="text-[11px] text-emerald-400/80 animate-pulse font-mono flex items-center gap-1.5">
               <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
-              <span>Analyzing portion with Gemini...</span>
+              <span>Estimating with Gemini...</span>
             </span>
           ) : estimating ? (
-            <span className="text-[11px] text-white/40 animate-pulse font-mono">Refining...</span>
+            <span className="text-[11px] text-white/40 animate-pulse font-mono flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+              <span>Refining...</span>
+            </span>
           ) : (
             <div className="flex items-center gap-1.5 sm:gap-2 font-mono tabular-nums text-[10px] sm:text-[11px] flex-wrap">
               <span className="font-bold text-white">{liveMacros.calories} kcal</span>
@@ -838,10 +722,17 @@ function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; o
 
         <button 
           onClick={confirm} 
-          disabled={!custom.trim() && !selected}
-          className="w-full h-11 rounded-full bg-white text-black font-bold text-xs uppercase tracking-wider disabled:opacity-30 hover:bg-white/90 active:scale-[0.99] transition-all shadow-sm"
+          disabled={(!custom.trim() && !selected) || isLoadingProfile || estimating || !liveMacros}
+          className="w-full h-11 rounded-full bg-white text-black font-bold text-xs uppercase tracking-wider disabled:opacity-30 hover:bg-white/90 active:scale-[0.99] transition-all shadow-sm flex items-center justify-center gap-2"
         >
-          Confirm Quantity
+          {(isLoadingProfile || estimating) ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>Estimating...</span>
+            </>
+          ) : (
+            <span>Confirm Quantity</span>
+          )}
         </button>
       </div>
     </div>
@@ -1241,12 +1132,14 @@ function EditLogItemModal({
 function StapleMealModal({
   staple,
   isOpen,
+  defaultMealType = "any",
   onClose,
   onSave,
   onDelete,
 }: {
   staple: StapleMeal | null;
   isOpen: boolean;
+  defaultMealType?: MealType | "any";
   onClose: () => void;
   onSave: (staple: StapleMeal) => void;
   onDelete?: (id: string) => void;
@@ -1254,7 +1147,7 @@ function StapleMealModal({
   const [name, setName] = useState(staple?.name || "");
   const [recipe, setRecipe] = useState(staple?.recipe || "");
   const [portionSize, setPortionSize] = useState(staple?.portionSize || "1 serving");
-  const [mealType, setMealType] = useState<MealType | "any">(staple?.mealType || "any");
+  const [mealType, setMealType] = useState<MealType | "any">(staple?.mealType || defaultMealType);
   const [calories, setCalories] = useState(staple?.calories !== undefined ? staple.calories.toString() : "");
   const [protein, setProtein] = useState(staple?.protein !== undefined ? staple.protein.toString() : "");
   const [carbs, setCarbs] = useState(staple?.carbs !== undefined ? staple.carbs.toString() : "");
@@ -1276,14 +1169,14 @@ function StapleMealModal({
       setName("");
       setRecipe("");
       setPortionSize("1 serving");
-      setMealType("any");
+      setMealType(defaultMealType);
       setCalories("");
       setProtein("");
       setCarbs("");
       setFats("");
     }
     setError(null);
-  }, [staple, isOpen]);
+  }, [staple, isOpen, defaultMealType]);
 
   if (!isOpen) return null;
 
@@ -1563,6 +1456,9 @@ function StaplesManagerModal({
   onClose,
   staples,
   loading,
+  targetMeal,
+  dayLog,
+  onSwitchToManageAll,
   onAddStaple,
   onEditStaple,
   onDeleteStaple,
@@ -1573,6 +1469,9 @@ function StaplesManagerModal({
   onClose: () => void;
   staples: StapleMeal[];
   loading?: boolean;
+  targetMeal?: MealType | null;
+  dayLog?: DayLog;
+  onSwitchToManageAll?: () => void;
   onAddStaple: () => void;
   onEditStaple: (staple: StapleMeal) => void;
   onDeleteStaple: (staple: StapleMeal) => void;
@@ -1580,6 +1479,26 @@ function StaplesManagerModal({
   loggingKey: string | null;
 }) {
   if (!isOpen) return null;
+
+  const targetMeta = targetMeal ? mealConfig.find(m => m.key === targetMeal) : null;
+  const TargetIcon = targetMeta?.icon || Bookmark;
+
+  const orderedStaples = targetMeal
+    ? [
+        ...staples.filter(s => s.mealType === targetMeal || s.mealType === "any"),
+        ...staples.filter(s => s.mealType !== targetMeal && s.mealType !== "any"),
+      ]
+    : staples;
+
+  const firstOtherIdx = targetMeal
+    ? orderedStaples.findIndex(s => s.mealType !== targetMeal && s.mealType !== "any")
+    : -1;
+
+  const countLoggedInTarget = (staple: StapleMeal): number => {
+    if (!targetMeal || !dayLog) return 0;
+    const targetName = staple.name.trim().toUpperCase();
+    return (dayLog[targetMeal] || []).filter(entry => entry.name.trim().toUpperCase() === targetName).length;
+  };
 
   return (
     <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200" onClick={onClose}>
@@ -1590,19 +1509,34 @@ function StaplesManagerModal({
         {/* Header */}
         <div className="flex items-start justify-between gap-2.5 shrink-0">
           <div className="min-w-0 flex-1">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/10 border border-amber-400/20 text-[9px] sm:text-[10px] font-bold tracking-wider uppercase text-amber-400 mb-1">
-              <Bookmark className="w-3 h-3 text-amber-400 fill-amber-400/20 shrink-0" />
-              <span>Permanent Custom Foods</span>
+            <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[9px] sm:text-[10px] font-bold tracking-wider uppercase mb-1 ${
+              targetMeta
+                ? `${targetMeta.bg} ${targetMeta.border} ${targetMeta.color}`
+                : "bg-amber-400/10 border-amber-400/20 text-amber-400"
+            }`}>
+              <TargetIcon className={`w-3 h-3 shrink-0 ${targetMeta ? targetMeta.color : "text-amber-400 fill-amber-400/20"}`} />
+              <span>{targetMeta ? `Log to ${targetMeta.label}` : "Permanent Custom Foods"}</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-              My Daily Staples
+              {targetMeta ? `${targetMeta.label} Staples` : "My Daily Staples"}
             </h2>
             <p className="text-[11px] sm:text-xs text-white/40 mt-0.5 leading-snug">
-              Saved across weekly menus &bull; 1-tap log to any meal
+              {targetMeta
+                ? `Tap a saved staple to log it straight into ${targetMeta.label}`
+                : "Saved across weekly menus \u2022 1-tap log to any meal"}
             </p>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {targetMeta && onSwitchToManageAll && (
+              <button
+                type="button"
+                onClick={onSwitchToManageAll}
+                className="px-2.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-white/65 hover:text-white hover:bg-white/[0.08] text-[10px] sm:text-[11px] font-semibold transition-all whitespace-nowrap"
+              >
+                All Meals
+              </button>
+            )}
             <button
               onClick={onAddStaple}
               className="px-2.5 sm:px-3.5 py-1.5 rounded-full bg-white text-black text-[11px] sm:text-xs font-bold uppercase tracking-wider hover:bg-white/90 active:scale-[0.98] transition-all flex items-center gap-1 shadow-sm whitespace-nowrap"
@@ -1623,12 +1557,12 @@ function StaplesManagerModal({
 
         {/* List of staples */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-2.5 pr-0.5">
-          {loading && staples.length === 0 ? (
+          {loading && orderedStaples.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 gap-3 text-white/40">
               <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
               <p className="text-xs">Loading custom staples...</p>
             </div>
-          ) : staples.length === 0 ? (
+          ) : orderedStaples.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/[0.08] p-6 sm:p-8 text-center space-y-3">
               <p className="text-sm font-medium text-white/60">No daily staples saved yet.</p>
               <p className="text-xs text-white/35 max-w-sm mx-auto leading-relaxed">
@@ -1642,101 +1576,145 @@ function StaplesManagerModal({
               </button>
             </div>
           ) : (
-            staples.map(staple => (
-              <div
-                key={staple.id}
-                className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3 sm:p-4 flex flex-col justify-between hover:border-white/[0.12] hover:bg-white/[0.03] transition-all group/card w-full min-w-0 overflow-hidden"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs sm:text-sm font-bold text-white group-hover/card:text-amber-300 transition-colors break-words leading-snug">
-                        {staple.name}
-                      </p>
-                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                        <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-white/65">
-                          {staple.portionSize || "1 serving"}
+            orderedStaples.map((staple, idx) => {
+              const targetCount = countLoggedInTarget(staple);
+              const isLoggingTarget = targetMeal ? loggingKey === `${targetMeal}:${staple.id}` : false;
+              const showOtherDivider = Boolean(targetMeal && firstOtherIdx > 0 && idx === firstOtherIdx);
+
+              return (
+                <div key={staple.id} className="space-y-2">
+                  {showOtherDivider && (
+                    <div className="pt-2 pb-0.5 flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-white/30">
+                        Other Meal Staples
+                      </span>
+                      <div className="flex-1 h-px bg-white/[0.06]" />
+                    </div>
+                  )}
+                  <div
+                    className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3 sm:p-4 flex flex-col justify-between hover:border-white/[0.12] hover:bg-white/[0.03] transition-all group/card w-full min-w-0 overflow-hidden"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs sm:text-sm font-bold text-white group-hover/card:text-amber-300 transition-colors break-words leading-snug">
+                              {staple.name}
+                            </p>
+                            {targetCount > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+                                <Check className="w-2.5 h-2.5" />
+                                Logged{targetCount > 1 ? ` ×${targetCount}` : ""}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                            <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-white/65">
+                              {staple.portionSize || "1 serving"}
+                            </span>
+                            <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-white/45">
+                              {staple.mealType === "any" ? "Any Meal" : staple.mealType}
+                            </span>
+                          </div>
+                          {staple.recipe && (
+                            <p className="text-[11px] sm:text-xs text-white/45 mt-1.5 leading-snug line-clamp-2 sm:line-clamp-none break-words">
+                              {staple.recipe}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            onClick={() => onEditStaple(staple)}
+                            title="Edit staple & recipe"
+                            aria-label="Edit staple"
+                            className="text-white/40 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.05] transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => onDeleteStaple(staple)}
+                            title="Delete staple"
+                            aria-label="Delete staple"
+                            className="text-white/40 hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-500/10 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Macro Strip */}
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2 text-xs font-sans">
+                        <span className="font-bold text-white mr-0.5">
+                          {Math.round(staple.calories)} <span className="text-[10px] font-normal text-white/40">kcal</span>
                         </span>
-                        <span className="text-[9px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/[0.06] text-white/45">
-                          {staple.mealType === "any" ? "Any Meal" : staple.mealType}
+                        <span className="text-orange-400 font-semibold bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20 text-[10px] sm:text-[11px]">
+                          P {staple.protein}g
+                        </span>
+                        <span className="text-emerald-400 font-semibold bg-emerald-400/10 px-2 py-0.5 rounded-full border border-emerald-400/20 text-[10px] sm:text-[11px]">
+                          C {staple.carbs}g
+                        </span>
+                        <span className="text-blue-400 font-semibold bg-blue-400/10 px-2 py-0.5 rounded-full border border-blue-400/20 text-[10px] sm:text-[11px]">
+                          F {staple.fats}g
                         </span>
                       </div>
-                      {staple.recipe && (
-                        <p className="text-[11px] sm:text-xs text-white/45 mt-1.5 leading-snug line-clamp-2 sm:line-clamp-none break-words">
-                          {staple.recipe}
-                        </p>
-                      )}
                     </div>
 
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        onClick={() => onEditStaple(staple)}
-                        title="Edit staple & recipe"
-                        aria-label="Edit staple"
-                        className="text-white/40 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.05] transition-colors"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => onDeleteStaple(staple)}
-                        title="Delete staple"
-                        aria-label="Delete staple"
-                        className="text-white/40 hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-500/10 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Macro Strip (flex-wrap prevents horizontal overflow on narrow phones) */}
-                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mt-2 text-xs font-sans">
-                    <span className="font-bold text-white mr-0.5">
-                      {Math.round(staple.calories)} <span className="text-[10px] font-normal text-white/40">kcal</span>
-                    </span>
-                    <span className="text-orange-400 font-semibold bg-orange-400/10 px-2 py-0.5 rounded-full border border-orange-400/20 text-[10px] sm:text-[11px]">
-                      P {staple.protein}g
-                    </span>
-                    <span className="text-emerald-400 font-semibold bg-emerald-400/10 px-2 py-0.5 rounded-full border border-emerald-400/20 text-[10px] sm:text-[11px]">
-                      C {staple.carbs}g
-                    </span>
-                    <span className="text-blue-400 font-semibold bg-blue-400/10 px-2 py-0.5 rounded-full border border-blue-400/20 text-[10px] sm:text-[11px]">
-                      F {staple.fats}g
-                    </span>
+                    {/* 1-Tap Log Bar: single direct action when opened from a meal card, or 4-meal bar from global manager */}
+                    {targetMeal && targetMeta ? (
+                      <div className="pt-2.5 mt-2.5 border-t border-white/[0.04]">
+                        <button
+                          onClick={() => onLogStaple(targetMeal, staple)}
+                          disabled={!!loggingKey}
+                          className={`w-full py-2 px-3 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 ${
+                            targetCount > 0
+                              ? "bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20"
+                              : "bg-white text-black hover:bg-white/90 shadow-sm"
+                          }`}
+                        >
+                          {isLoggingTarget ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{targetCount > 0 ? `Add Another to ${targetMeta.label}` : `Log to ${targetMeta.label}`}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center gap-1.5 pt-2.5 mt-2.5 border-t border-white/[0.04]">
+                        <span className="col-span-4 sm:col-span-1 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-white/35 sm:mr-1">
+                          Log to
+                        </span>
+                        {(["breakfast", "lunch", "snacks", "dinner"] as MealType[]).map(mKey => {
+                          const isPreferred = staple.mealType === mKey;
+                          const isLogging = loggingKey === `${mKey}:${staple.id}`;
+                          return (
+                            <button
+                              key={mKey}
+                              onClick={() => onLogStaple(mKey, staple)}
+                              disabled={!!loggingKey}
+                              title={`1-tap log to ${mKey}`}
+                              className={`justify-center px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-xl sm:rounded-full text-[10px] font-bold uppercase tracking-wide sm:tracking-wider transition-all flex items-center gap-1 min-w-0 whitespace-nowrap ${
+                                isPreferred
+                                  ? "bg-amber-400/15 border border-amber-400/30 text-amber-300 hover:bg-amber-400/25 shadow-sm"
+                                  : "bg-white/[0.03] border border-white/[0.06] text-white/60 hover:bg-white/[0.08] hover:text-white"
+                              }`}
+                            >
+                              {isLogging ? (
+                                <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                              ) : (
+                                <Plus className="w-2.5 h-2.5 shrink-0" />
+                              )}
+                              <span className="truncate">{mKey === "breakfast" ? "B'fast" : mKey.charAt(0).toUpperCase() + mKey.slice(1)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
-
-                {/* 1-Tap Quick Log Actions (4-column grid on mobile -> zero overflow!) */}
-                <div className="grid grid-cols-4 sm:flex sm:flex-wrap sm:items-center gap-1.5 pt-2.5 mt-2.5 border-t border-white/[0.04]">
-                  <span className="col-span-4 sm:col-span-1 text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-white/35 sm:mr-1">
-                    Log to
-                  </span>
-                  {(["breakfast", "lunch", "snacks", "dinner"] as MealType[]).map(mKey => {
-                    const isPreferred = staple.mealType === mKey;
-                    const isLogging = loggingKey === `${mKey}:${staple.id}`;
-                    return (
-                      <button
-                        key={mKey}
-                        onClick={() => onLogStaple(mKey, staple)}
-                        disabled={!!loggingKey}
-                        title={`1-tap log to ${mKey}`}
-                        className={`justify-center px-1.5 sm:px-2.5 py-1.5 sm:py-1 rounded-xl sm:rounded-full text-[10px] font-bold uppercase tracking-wide sm:tracking-wider transition-all flex items-center gap-1 min-w-0 whitespace-nowrap ${
-                          isPreferred
-                            ? "bg-amber-400/15 border border-amber-400/30 text-amber-300 hover:bg-amber-400/25 shadow-sm"
-                            : "bg-white/[0.03] border border-white/[0.06] text-white/60 hover:bg-white/[0.08] hover:text-white"
-                        }`}
-                      >
-                        {isLogging ? (
-                          <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
-                        ) : (
-                          <Plus className="w-2.5 h-2.5 shrink-0" />
-                        )}
-                        <span className="truncate">{mKey === "breakfast" ? "B'fast" : mKey.charAt(0).toUpperCase() + mKey.slice(1)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -1845,7 +1823,13 @@ export default function DailyLog() {
   } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ mealType: MealType; item: MacroEntry } | null>(null);
   const [customInput, setCustomInput]   = useState<{ [k in MealType]?: string }>({});
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone?: "success" | "warning" } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((message: string, tone: "success" | "warning" = "warning", duration = 3500) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ message, tone });
+    toastTimerRef.current = setTimeout(() => setToast(null), duration);
+  }, []);
 
   // Active Meal Tab for Mobile Scroll Reduction
   const [activeMealFilter, setActiveMealFilter] = useState<MealType | "all">("all");
@@ -1869,6 +1853,7 @@ export default function DailyLog() {
   const [staples, setStaples] = useState<StapleMeal[]>(cachedStaples || []);
   const [staplesLoading, setStaplesLoading] = useState(!cachedStaples);
   const [isStaplesManagerOpen, setIsStaplesManagerOpen] = useState(false);
+  const [staplesTargetMeal, setStaplesTargetMeal] = useState<MealType | null>(null);
   const [isStapleModalOpen, setIsStapleModalOpen] = useState(false);
   const [editingStaple, setEditingStaple] = useState<StapleMeal | null>(null);
   const [loggingStapleKey, setLoggingStapleKey] = useState<string | null>(null);
@@ -1946,41 +1931,6 @@ export default function DailyLog() {
         ext.forEach(d => {
           if (d?.day) setCachedData("weekly_menu_" + d.day, d);
         });
-
-        // Pre-load stored portion profiles
-        const storedProfiles = menuData.portionProfiles || {};
-        for (const k in storedProfiles) {
-          const profile = storedProfiles[k];
-          const key = cleanFoodName(k).toLowerCase();
-          if (!isObsoleteProfile(profile, key)) {
-            PORTION_MEMORY_CACHE.set(key, profile);
-            try { localStorage.setItem(PORTION_CACHE_KEY_PREFIX + key, JSON.stringify(profile)); } catch {}
-          }
-        }
-
-        // Gather all unique dishes across the entire menu
-        const allDishes = Array.from(new Set(
-          ext.flatMap(d => [...(d.breakfast || []), ...(d.lunch || []), ...(d.dinner || [])])
-            .map(cleanFoodName)
-            .filter(Boolean)
-        ));
-
-        // Find any dishes that don't have a valid profile yet
-        const unclassified = allDishes.filter(dish => {
-          const p = getCachedPortionProfile(dish);
-          return !p || (p.category === "portion" && p.estimatedMacros?.calories === 160) || isObsoleteProfile(p, dish);
-        });
-
-        if (unclassified.length > 0) {
-          batchClassifyFoodPortions(unclassified).then(async (newProfiles) => {
-            const merged = { ...storedProfiles, ...newProfiles };
-            try {
-              await setDoc(menuDoc.ref, { portionProfiles: merged }, { merge: true });
-            } catch (err) {
-              console.warn("Failed to update menu doc with portionProfiles:", err);
-            }
-          });
-        }
       }
     } catch (e) {
       console.error(e);
@@ -2020,26 +1970,6 @@ export default function DailyLog() {
     loadMenu();
     loadStaples();
   }, [loadMenu, loadStaples]);
-
-  // Batch pre-warm any remaining uncached dishes for the viewed day in 1 call (instead of 15 concurrent requests)
-  useEffect(() => {
-    if (!menu) return;
-    const allDishes = Array.from(
-      new Set(
-        [
-          ...(menu.breakfast || []),
-          ...(menu.lunch || []),
-          ...(menu.dinner || []),
-        ]
-          .map(cleanFoodName)
-          .filter(Boolean)
-      )
-    );
-    const missing = allDishes.filter((dish) => !getCachedPortionProfile(dish));
-    if (missing.length > 0) {
-      batchClassifyFoodPortions(missing).catch(() => {});
-    }
-  }, [menu]);
 
   const persistStaples = async (newStaples: StapleMeal[]) => {
     setCachedData("user_staples", newStaples);
@@ -2090,10 +2020,10 @@ export default function DailyLog() {
       };
       if (targetDate === selectedDateRef.current) setLog(newLog);
       await persist(newLog, targetDate);
+      showToast(`Logged ${staple.name} to ${targetMeal.charAt(0).toUpperCase() + targetMeal.slice(1)}`, "success", 2400);
     } catch (err) {
       console.error("[logStaple] Error:", err);
-      setToast("Failed to log staple. Please try again.");
-      setTimeout(() => setToast(null), 3000);
+      showToast("Failed to log staple. Please try again.", "warning", 3000);
     } finally {
       setLoggingStapleKey(null);
     }
@@ -2187,11 +2117,10 @@ export default function DailyLog() {
     } catch (e: any) {
       console.error("[logWithQuantity] Error:", e);
       if (e?.message === "INVALID_FOOD") {
-        setToast("Couldn't recognize that as food. Try being more specific!");
+        showToast("Couldn't recognize that as food. Try being more specific!", "warning", 3500);
       } else {
-        setToast("Something went wrong estimating macros. Try again!");
+        showToast("Couldn't reach Gemini to estimate macros. Please try again.", "warning", 3500);
       }
-      setTimeout(() => setToast(null), 3500);
     } finally {
       setEstimating(null);
     }
@@ -2230,13 +2159,11 @@ export default function DailyLog() {
             menuItems: expectedMenuItems,
           });
         } else {
-          setToast("No food detected in this photo. Please upload a clear photo of your meal or plate!");
-          setTimeout(() => setToast(null), 4500);
+          showToast("No food detected in this photo. Please upload a clear photo of your meal or plate!", "warning", 4500);
         }
       } catch (err) {
         console.error("[handlePhotoSelect] Error:", err);
-        setToast("Failed to analyze image. Please try again with a clearer photo!");
-        setTimeout(() => setToast(null), 4500);
+        showToast("Failed to analyze image. Please try again with a clearer photo!", "warning", 4500);
       } finally {
         setAnalyzing(null);
       }
@@ -2246,7 +2173,7 @@ export default function DailyLog() {
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
-      const maxDim = 960;
+      const maxDim = 768;
       const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -2254,7 +2181,7 @@ export default function DailyLog() {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const compressed = canvas.toDataURL("image/jpeg", 0.78);
+        const compressed = canvas.toDataURL("image/jpeg", 0.75);
         runAnalysis(compressed.split(",")[1], "image/jpeg");
       } else {
         const reader = new FileReader();
@@ -2366,6 +2293,7 @@ export default function DailyLog() {
         <StapleMealModal
           staple={editingStaple}
           isOpen={isStapleModalOpen}
+          defaultMealType={staplesTargetMeal || "any"}
           onClose={() => {
             setIsStapleModalOpen(false);
             setEditingStaple(null);
@@ -2377,9 +2305,15 @@ export default function DailyLog() {
       {isStaplesManagerOpen && (
         <StaplesManagerModal
           isOpen={isStaplesManagerOpen}
-          onClose={() => setIsStaplesManagerOpen(false)}
+          onClose={() => {
+            setIsStaplesManagerOpen(false);
+            setStaplesTargetMeal(null);
+          }}
           staples={staples}
           loading={staplesLoading}
+          targetMeal={staplesTargetMeal}
+          dayLog={log}
+          onSwitchToManageAll={() => setStaplesTargetMeal(null)}
           onAddStaple={() => {
             setEditingStaple(null);
             setIsStapleModalOpen(true);
@@ -2397,10 +2331,27 @@ export default function DailyLog() {
       {/* Custom Toast (clears mobile header bar on <lg) */}
       {toast && (
         <div className="fixed top-16 lg:top-6 left-1/2 -translate-x-1/2 z-[200] animate-in fade-in slide-in-from-top-4 duration-300 max-w-md w-[92%]">
-          <div className="bg-[#18150f]/95 border border-amber-500/30 backdrop-blur-xl rounded-2xl px-4 py-3 flex items-center gap-3 shadow-2xl">
-            <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
-            <p className="text-xs sm:text-sm font-medium text-amber-200 flex-1 leading-snug">{toast}</p>
-            <button onClick={() => setToast(null)} className="text-amber-400/60 hover:text-amber-200 transition-colors ml-1 p-1 shrink-0">
+          <div className={`backdrop-blur-xl rounded-2xl px-4 py-3 flex items-center gap-3 shadow-2xl border ${
+            toast.tone === "success"
+              ? "bg-[#0f1713]/95 border-emerald-500/35"
+              : "bg-[#18150f]/95 border-amber-500/30"
+          }`}>
+            {toast.tone === "success" ? (
+              <Check className="w-5 h-5 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+            )}
+            <p className={`text-xs sm:text-sm font-medium flex-1 leading-snug ${
+              toast.tone === "success" ? "text-emerald-200" : "text-amber-200"
+            }`}>{toast.message}</p>
+            <button
+              onClick={() => setToast(null)}
+              className={`transition-colors ml-1 p-1 shrink-0 ${
+                toast.tone === "success"
+                  ? "text-emerald-400/60 hover:text-emerald-200"
+                  : "text-amber-400/60 hover:text-amber-200"
+              }`}
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -2423,7 +2374,10 @@ export default function DailyLog() {
         </div>
         
         <button
-          onClick={() => setIsStaplesManagerOpen(true)}
+          onClick={() => {
+            setStaplesTargetMeal(null);
+            setIsStaplesManagerOpen(true);
+          }}
           className="shrink-0 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-2xl bg-[#121418] border border-white/[0.08] hover:border-amber-400/40 hover:bg-white/[0.04] text-white transition-all group active:scale-[0.98]"
           title="Manage permanent custom staples & recipes"
         >
@@ -2616,7 +2570,6 @@ export default function DailyLog() {
         const alreadyLogged = new Set(loggedItems.map(i => cleanFoodName(i.name).toUpperCase()));
         const quickChips = cleanedMenuItems.filter(item => !alreadyLogged.has(item.toUpperCase()));
         const mealKcal = loggedItems.reduce((s,i)=>s+i.calories,0);
-        const mealStaples = staples.filter(s => s.mealType === "any" || s.mealType === key);
         const isEmptyInactiveOnMobile =
           activeMealFilter === "all" &&
           loggedItems.length === 0 &&
@@ -2636,7 +2589,7 @@ export default function DailyLog() {
                   <p className="text-[11px] font-sans font-medium text-white/40">{Math.round(mealKcal)} kcal</p>
                 ) : isEmptyInactiveOnMobile ? (
                   <p className="text-[10px] text-white/35 sm:hidden">
-                    {quickChips.length + mealStaples.length > 0 ? `${quickChips.length + mealStaples.length} quick options` : "Empty slot"}
+                    {quickChips.length > 0 ? `${quickChips.length} menu options` : "Empty slot"}
                   </p>
                 ) : null}
               </div>
@@ -2653,12 +2606,15 @@ export default function DailyLog() {
                   </button>
                 )}
                 <button
-                  onClick={() => setIsStaplesManagerOpen(true)}
-                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] text-white/60 hover:bg-white/[0.08] hover:border-amber-400/30 hover:text-white text-xs font-semibold transition-all"
-                  title="View & manage daily staples"
+                  onClick={() => {
+                    setStaplesTargetMeal(key);
+                    setIsStaplesManagerOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] text-white/70 hover:bg-white/[0.08] hover:border-amber-400/30 hover:text-white text-xs font-semibold transition-all"
+                  title={`Log saved staples to ${label}`}
                 >
                   <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="hidden sm:inline">Staples</span>
+                  <span className="hidden min-[380px]:inline">Staples</span>
                 </button>
                 <button 
                   onClick={()=>fileRefs[key].current?.click()} 
@@ -2755,32 +2711,9 @@ export default function DailyLog() {
               </div>
             )}
 
-            {/* Unified Quick Suggestions: Staples + Today's Mess Menu */}
-            {(mealStaples.length > 0 || quickChips.length > 0) && (
+            {/* Today's Mess Menu Quick Chips (Staples open on demand via the Staples button) */}
+            {quickChips.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pt-0.5">
-                {/* Daily Staples */}
-                {mealStaples.map(staple => {
-                  const isLogging = loggingStapleKey === `${key}:${staple.id}`;
-                  return (
-                    <button
-                      key={staple.id}
-                      onClick={() => logStaple(key, staple)}
-                      disabled={!!loggingStapleKey || dateLoading}
-                      title={`1-tap log: ${staple.recipe}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full border border-amber-500/25 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-[11px] sm:text-xs font-semibold transition-all active:scale-[0.98] shadow-sm max-w-full text-left"
-                    >
-                      {isLogging ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-amber-300 shrink-0" />
-                      ) : (
-                        <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
-                      )}
-                      <span className="truncate max-w-[170px] sm:max-w-none">{staple.name}</span>
-                      <span className="text-[10px] text-amber-300/70 font-normal shrink-0">({staple.protein}g P)</span>
-                    </button>
-                  );
-                })}
-
-                {/* Mess Menu Chips */}
                 {quickChips.map(item => {
                   const cleanedItem = cleanFoodName(item);
                   const chipKey = key + ":" + cleanedItem; 

@@ -1,5 +1,3 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
-
 export const FOOD_CATEGORIES = [
   "Protein",
   "Dairy",
@@ -22,28 +20,11 @@ export interface ClassifiedFood {
   unit: string;
 }
 
-const CLIENT_API_KEY = (import.meta as any).env?.VITE_GEMINI_API_KEY || "";
+// Ephemeral in-memory session cache (no localStorage/database persistence)
 const CLASSIFICATION_CACHE = new Map<string, ClassifiedFood>();
-
-// Load persistent cache from localStorage
-try {
-  const stored = localStorage.getItem("recompass_food_classifications");
-  if (stored) {
-    const parsed = JSON.parse(stored);
-    Object.entries(parsed).forEach(([k, v]) => CLASSIFICATION_CACHE.set(k, v as ClassifiedFood));
-  }
-} catch {
-  // Ignore
-}
 
 function saveToCache(key: string, item: ClassifiedFood) {
   CLASSIFICATION_CACHE.set(key.toLowerCase().trim(), item);
-  try {
-    const obj = Object.fromEntries(CLASSIFICATION_CACHE.entries());
-    localStorage.setItem("recompass_food_classifications", JSON.stringify(obj));
-  } catch {
-    // Ignore
-  }
 }
 
 /**
@@ -288,62 +269,7 @@ export async function classifyFoodWithAI(
       }
     }
   } catch (err) {
-    console.warn("API /api/compass unavailable, trying direct Gemini SDK:", err);
-  }
-
-  // 3. Direct Gemini SDK fallback
-  if (CLIENT_API_KEY) {
-    try {
-      const genAI = new GoogleGenerativeAI(CLIENT_API_KEY);
-      const prompt = `You are an expert grocery and nutrition database classifier.
-Analyze this food, ingredient, or pantry item input: "${trimmed}".
-
-AVAILABLE CATEGORIES:
-"Protein", "Dairy", "Produce", "Grains", "Spreads", "Snacks", "Supplements", "Spices", "Oils", "Other"
-
-OUTPUT STRICTLY AS JSON:
-{"name":"FOOD_NAME","category":"CATEGORY","quantity":${fallbackQty},"unit":"${defaultUnit}"}`;
-
-      const fallbackModels = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"];
-      let result: any = null;
-      for (const m of fallbackModels) {
-        try {
-          const model = genAI.getGenerativeModel({ model: m });
-          result = await model.generateContent(prompt);
-          if (result) break;
-        } catch {
-          // try next model
-        }
-      }
-      if (!result) throw new Error("Generative models failed in client fallback");
-
-      const text = result.response.text();
-      const firstCurly = text.indexOf('{');
-      const lastCurly = text.lastIndexOf('}');
-      const jsonStr = (firstCurly !== -1 && lastCurly !== -1)
-        ? text.substring(firstCurly, lastCurly + 1)
-        : text;
-
-      const data = JSON.parse(jsonStr);
-      const catStr = String(data.category || "").trim();
-      const matchedCat = FOOD_CATEGORIES.find(
-        c => c.toLowerCase() === catStr.toLowerCase()
-      ) || "Other";
-
-      const parsedQty = typeof data.quantity === "number" ? data.quantity : parseFloat(data.quantity) || fallbackQty;
-
-      const resItem: ClassifiedFood = {
-        name: data.name || instant.name,
-        category: matchedCat,
-        quantity: Math.max(0, parsedQty),
-        unit: data.unit || defaultUnit
-      };
-
-      saveToCache(trimmed, resItem);
-      return resItem;
-    } catch (sdkErr) {
-      console.error("Direct Gemini SDK classification failed:", sdkErr);
-    }
+    console.warn("API /api/compass unavailable:", err);
   }
 
   return instant;

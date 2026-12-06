@@ -66,24 +66,32 @@ function AgentActionCard({ action }: { action: AgentAction }) {
   );
 }
 
-const compressImage = (dataUrl: string, maxWidth = 800): Promise<string> => {
-  return new Promise((resolve) => {
+const compressImageFile = (file: File, maxWidth = 768): Promise<string> => {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = Math.min(1, maxWidth / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
-      let width = img.width;
-      let height = img.height;
-      if (width > maxWidth) {
-        height = Math.round((height * maxWidth) / width);
-        width = maxWidth;
-      }
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext("2d");
-      ctx?.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL("image/jpeg", 0.7)); 
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.72));
+      } else {
+        const reader = new FileReader();
+        reader.onload = ev => resolve((ev.target?.result as string) || "");
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      }
     };
-    img.src = dataUrl;
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Failed to load image"));
+    };
+    img.src = objectUrl;
   });
 };
 
@@ -337,16 +345,15 @@ Instructions:
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      const res = evt.target?.result as string;
-      const compressed = await compressImage(res);
+    try {
+      const compressed = await compressImageFile(file, 768);
       setMimeType("image/jpeg");
       setSelectedImage(compressed);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = "";
+    } catch (err) {
+      console.error("Image compression failed:", err);
+    }
   };
 
   const startNewChat = () => {

@@ -41,7 +41,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
-      const maxDim = 1600;
+      const maxDim = 1280;
       const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -49,7 +49,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.8);
         resolve({ preview: dataUrl, base64: dataUrl.split(",")[1], mimeType: "image/jpeg" });
       } else {
         const reader = new FileReader();
@@ -231,17 +231,12 @@ export default function MenuUpload() {
         dinner: d.dinner.map(cleanFoodName).filter(Boolean),
       }));
 
-      const allUniqueDishes = Array.from(new Set(
-        finalized.flatMap(d => [...d.breakfast, ...d.lunch, ...d.dinner])
-      ));
-
-      // Save immediately to Firestore in 150ms
+      // Save confirmed weekly timetable to Firestore
       await setDoc(doc(db, "users", currentUser.uid, "menus", menuId), {
         startDate: new Date().toISOString(),
         status: "confirmed",
         uploadedAt: new Date().toISOString(),
         extractedData: finalized,
-        portionProfiles: {},
       });
 
       clearCachedData("saved_mess_menu");
@@ -249,27 +244,6 @@ export default function MenuUpload() {
       finalized.forEach(d => {
         if (d.day) clearCachedData("weekly_menu_" + d.day);
       });
-
-      // Background pre-classification: does not block user navigation
-      if (allUniqueDishes.length > 0) {
-        fetch("/api/compass", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "batch_classify_food_portions", payload: { foods: allUniqueDishes } }),
-        })
-          .then(res => res.json())
-          .then(pData => {
-            if (pData && typeof pData === "object" && !pData.error) {
-              for (const name in pData) {
-                const clean = cleanFoodName(name).toLowerCase();
-                const normalized = { ...pData[name], cleanName: cleanFoodName(name) };
-                try { localStorage.setItem("recompass_portion_v5_" + clean, JSON.stringify(normalized)); } catch {}
-              }
-              setDoc(doc(db, "users", currentUser.uid, "menus", menuId), { portionProfiles: pData }, { merge: true }).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      }
 
       navigate("/app/week");
     } catch (err: any) {
