@@ -490,7 +490,7 @@ export default function Progress() {
               <span className="text-lg sm:text-2xl md:text-3xl font-extrabold font-sans tracking-tight text-white tabular-nums">
                 {hasLoggedDays ? stats.avgCals : "—"}
               </span>
-              {hasLoggedDays && <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium hidden xs:inline">kcal</span>}
+              {hasLoggedDays && <span className="text-[10px] sm:text-xs text-white/40 font-sans font-medium hidden sm:inline">kcal</span>}
             </div>
             <div className="mt-1 sm:mt-2 flex items-center gap-1.5 flex-wrap">
               <span className={`inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-sans font-bold ${

@@ -849,7 +849,19 @@ function QuantityPicker({ foodName, onConfirm, onCancel }: { foodName: string; o
 }
 
 // ─── Photo Confirm Modal ───────────────────────────────────────────
-function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm: (items: any[]) => void; onCancel: () => void }) {
+function PhotoConfirm({
+  items,
+  hasMenu = false,
+  menuItems = [],
+  onConfirm,
+  onCancel,
+}: {
+  items: any[];
+  hasMenu?: boolean;
+  menuItems?: string[];
+  onConfirm: (items: any[]) => void;
+  onCancel: () => void;
+}) {
   const [localItems, setLocalItems] = useState(items);
   const [checked, setChecked] = useState<boolean[]>(items.map(() => true));
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
@@ -877,8 +889,21 @@ function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm:
     setIsEstimating(true);
     try {
       const newMacros = await estimateMacros(editVals.name, editVals.quantity);
+      const finalName = String(newMacros.name || editVals.name).trim();
+      const matchedMenuFlag = hasMenu
+        ? menuItems.some(m => {
+            const lm = m.toLowerCase();
+            const lf = finalName.toLowerCase();
+            return lf === lm || lf.includes(lm) || lm.includes(lf);
+          })
+        : undefined;
       const newItems = [...localItems];
-      newItems[i] = { ...newItems[i], quantity: editVals.quantity, ...newMacros };
+      newItems[i] = {
+        ...newItems[i],
+        quantity: editVals.quantity,
+        ...newMacros,
+        ...(hasMenu ? { matchedFromMenu: matchedMenuFlag } : {}),
+      };
       setLocalItems(newItems);
       setEditingIdx(null);
     } catch(err) {
@@ -895,6 +920,9 @@ function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm:
           <div>
             <p className="text-[10px] font-bold uppercase tracking-widest text-white/40">Plate Recognition</p>
             <p className="text-base font-bold text-white mt-0.5">Confirm Detected Items</p>
+            {hasMenu && (
+              <p className="text-[11px] text-emerald-400/80 mt-0.5">Compared against your mess menu</p>
+            )}
           </div>
           <button onClick={onCancel} className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors">
             <X className="w-4 h-4" />
@@ -959,12 +987,12 @@ function PhotoConfirm({ items, onConfirm, onCancel }: { items: any[]; onConfirm:
                 <div className="flex-1 min-w-0 cursor-pointer" onClick={() => toggle(i)}>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <p className="text-xs font-bold text-white break-words leading-snug">{item.name}</p>
-                    {item.matchedFromMenu === true && (
+                    {hasMenu && item.matchedFromMenu === true && (
                       <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
                         Mess Menu
                       </span>
                     )}
-                    {item.matchedFromMenu === false && (
+                    {hasMenu && item.matchedFromMenu === false && (
                       <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 shrink-0">
                         Off-Menu
                       </span>
@@ -1780,7 +1808,11 @@ export default function DailyLog() {
   const [log, setLog]         = useState<DayLog>(() => cachedInitialLog ? sanitizeLog(cachedInitialLog) : { breakfast: [], lunch: [], dinner: [], snacks: [] });
   const [allMenus, setAllMenus] = useState<MealPlan[]>(() => cachedAllMenus || []);
   const menu = useMemo(
-    () => allMenus.find(d => d.day === dayName) || allMenus[0] || cachedMenu || null,
+    () =>
+      allMenus.find(d => d.day?.trim().toLowerCase() === dayName.toLowerCase()) ||
+      allMenus[0] ||
+      cachedMenu ||
+      null,
     [allMenus, dayName, cachedMenu]
   );
   const [loading, setLoading] = useState(!cachedInitialLog);
@@ -1805,7 +1837,12 @@ export default function DailyLog() {
   const [picker, setPicker]   = useState<{ mealType: MealType; foodName: string; isCustom?: boolean } | null>(null);
   const [estimating, setEstimating] = useState<string | null>(null);
   const [analyzing, setAnalyzing]   = useState<MealType | null>(null);
-  const [photoItems, setPhotoItems] = useState<{ mealType: MealType; items: any[] } | null>(null);
+  const [photoItems, setPhotoItems] = useState<{
+    mealType: MealType;
+    items: any[];
+    hasMenu: boolean;
+    menuItems: string[];
+  } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ mealType: MealType; item: MacroEntry } | null>(null);
   const [customInput, setCustomInput]   = useState<{ [k in MealType]?: string }>({});
   const [toast, setToast] = useState<string | null>(null);
@@ -2186,7 +2223,12 @@ export default function DailyLog() {
           menuItems: expectedMenuItems,
         });
         if (result.items && result.items.length > 0) {
-          setPhotoItems({ mealType, items: result.items });
+          setPhotoItems({
+            mealType,
+            items: result.items,
+            hasMenu: expectedMenuItems.length > 0,
+            menuItems: expectedMenuItems,
+          });
         } else {
           setToast("No food detected in this photo. Please upload a clear photo of your meal or plate!");
           setTimeout(() => setToast(null), 4500);
@@ -2234,8 +2276,11 @@ export default function DailyLog() {
     const targetDate = selectedDateRef.current;
     const { mealType } = photoItems;
     const entries: MacroEntry[] = items.map(item => ({
-      id: Date.now().toString()+Math.random(), name: item.name, quantity: item.quantity||"",
-      loggedAt: new Date().toISOString(), ...sanitizeMacros({ calories: Number(item.calories)||0, protein: Number(item.protein)||0, carbs: Number(item.carbs)||0, fats: Number(item.fats)||0 }),
+      id: Date.now().toString() + Math.random(),
+      name: String(item.name || "MEAL").trim().toUpperCase(),
+      quantity: item.quantity || "",
+      loggedAt: new Date().toISOString(),
+      ...sanitizeMacros({ calories: Number(item.calories)||0, protein: Number(item.protein)||0, carbs: Number(item.carbs)||0, fats: Number(item.fats)||0 }),
     }));
     const newLog = { ...log, [mealType]: [...(log[mealType]||[]), ...entries] };
     setLog(newLog); setPhotoItems(null); await persist(newLog, targetDate);
@@ -2296,7 +2341,15 @@ export default function DailyLog() {
   return (
     <div className="max-w-3xl mx-auto space-y-5 w-full min-w-0 pb-2 sm:pb-4">
       {picker && <QuantityPicker foodName={picker.foodName} onConfirm={(qty, macros)=>logWithQuantity(picker.mealType,picker.foodName,qty,picker.isCustom,macros)} onCancel={()=>setPicker(null)} />}
-      {photoItems && <PhotoConfirm items={photoItems.items} onConfirm={confirmPhotoItems} onCancel={()=>setPhotoItems(null)} />}
+      {photoItems && (
+        <PhotoConfirm
+          items={photoItems.items}
+          hasMenu={photoItems.hasMenu}
+          menuItems={photoItems.menuItems}
+          onConfirm={confirmPhotoItems}
+          onCancel={() => setPhotoItems(null)}
+        />
+      )}
       {editingEntry && (
         <EditLogItemModal
           item={editingEntry.item}
@@ -2617,7 +2670,7 @@ export default function DailyLog() {
                   }`}
                 >
                   {analyzing===key ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-                  <span className="hidden xs:inline">{analyzing===key ? "Analyzing..." : "Photo"}</span>
+                  <span className="hidden min-[380px]:inline">{analyzing===key ? "Analyzing..." : "Photo"}</span>
                 </button>
                 {activeMealFilter === "all" && loggedItems.length === 0 && key !== upcomingMeal && expandedEmptyMeals[key] && (
                   <button

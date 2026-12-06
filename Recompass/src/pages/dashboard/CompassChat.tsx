@@ -209,7 +209,7 @@ export default function CompassChat() {
       let fullWeeklyMenu: any[] = [];
       if (!menuSnap.empty) {
         fullWeeklyMenu = menuSnap.docs[0].data().extractedData || [];
-        const todayMenu = fullWeeklyMenu.find((d:any) => d.day === dayName) || fullWeeklyMenu[0];
+        const todayMenu = fullWeeklyMenu.find((d:any) => d.day?.trim().toLowerCase() === dayName.toLowerCase()) || fullWeeklyMenu[0];
         if (todayMenu) menuStr = JSON.stringify(todayMenu);
       }
 
@@ -324,7 +324,7 @@ Instructions:
 2. If the user tells you about food they ate, ALWAYS calculate macros and emit LOG_MEAL or UPDATE_MEAL.
 3. If the user mentions groceries, pantry, staples, or profile changes, emit the corresponding command.
 4. If an image is attached, inspect it:
-   - If it contains a food plate, meal, snack, or drink: classify items, estimate macros, and log them if requested.
+   - If it contains a food plate, meal, snack, or drink: compare the visible items against TODAY'S MESS MENU above, clearly distinguish items matching the mess menu (using exact mess menu names) from off-menu/external items, estimate portion macros accurately, and log them if requested.
    - If it contains NO food/drink (selfie, room, objects, pets, documents): politely explain that no food was detected and ask for a picture of their meal.`);
     } catch (err) {
       console.error("Failed loading Compass context:", err);

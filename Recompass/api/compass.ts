@@ -528,10 +528,11 @@ OUTPUT STRICTLY AS A JSON ARRAY of recipe objects:
 ${JSON.stringify(expectedMenuItems)}
 
 MENU MATCHING RULES:
-1. First inspect the food visually and compare it against the actual mess menu items above.
-2. If an item on the plate visually matches or plausibly corresponds to a dish on that mess menu (for example, yellow dal matching "Dal Tadka", brown gravy matching "Rajma Masala", flatbread matching "Chapati", rice matching "Jeera Rice"), use the EXACT dish name from the mess menu and set "matchedFromMenu": true.
-3. If the photo clearly shows DIFFERENT food that is NOT on the mess menu (e.g., outside/restaurant food, eggs/sandwich, fruit, snacks, or a totally different curry/dish), NEVER hallucinate a menu match — identify the ACTUAL food visible in the photo and set "matchedFromMenu": false.`
-          : `\nNo mess menu is uploaded for this meal slot, so identify every visible food/drink accurately from the image and set "matchedFromMenu": false.`;
+1. Inspect each item on the plate visually and compare it against the actual mess menu items above.
+2. Mixed plates are common (e.g. Mess Dal/Chapati + outside Boiled Eggs/Shake): evaluate EACH item independently!
+3. If an item visually matches or closely corresponds to a dish on that mess menu (for example, yellow dal matching "Dal Tadka", brown gravy matching "Rajma Masala", flatbread matching "Chapati", rice matching "Jeera Rice"), use the EXACT Title Case dish name from the mess menu and set "matchedFromMenu": true.
+4. If an item is clearly DIFFERENT food not on the mess menu (e.g., outside/restaurant food, eggs/sandwich, fruit, snacks, or a totally different curry/dish), NEVER force-fit a menu match — identify the ACTUAL food visible in the photo and set "matchedFromMenu": false.`
+          : `\nNo mess menu is available for this meal slot, so identify every visible food/drink accurately from the image and omit "matchedFromMenu" (or set it to null).`;
 
         const prompt = `Analyze this photo of a food plate/tray, meal, snack, or beverage for "${mealSlot}".${menuContextBlock}
 
@@ -543,7 +544,7 @@ CRITICAL INSTRUCTIONS:
 1. If the photo DOES NOT contain any food, meal, or edible beverage (e.g. person, selfie, furniture, car, room, empty plate/table, electronics, text, document, pet, non-food object), return STRICTLY:
    {"error": "NO_FOOD_DETECTED", "items": []}
 2. If food or drink IS present, return ONLY a JSON array of items:
-   [{"name":"Chapati","quantity":"2 pieces","calories":200,"protein":6,"carbs":36,"fats":2,"matchedFromMenu":true},{"name":"Boiled Eggs","quantity":"2 pieces","calories":140,"protein":12,"carbs":1,"fats":10,"matchedFromMenu":false}]`;
+   [{"name":"Chapati","quantity":"2 pieces","calories":200,"protein":6,"carbs":36,"fats":2${expectedMenuItems.length > 0 ? ',"matchedFromMenu":true' : ''}},{"name":"Boiled Eggs","quantity":"2 pieces","calories":140,"protein":12,"carbs":1,"fats":10${expectedMenuItems.length > 0 ? ',"matchedFromMenu":false' : ''}}]`;
         const imgPart = payload.image
           ? { inlineData: { data: payload.image, mimeType: payload.mimeType || "image/jpeg" } }
           : null;
