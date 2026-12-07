@@ -10,6 +10,9 @@ interface MealCardProps {
   quickChips: string[];
   activeMealFilter: MealType | "all";
   upcomingMeal: MealType;
+  expandedEmpty?: boolean;
+  onExpandEmpty?: () => void;
+  onCollapseEmpty?: () => void;
   estimating: string | null;
   analyzing: MealType | null;
   dateLoading: boolean;
@@ -28,6 +31,9 @@ export function MealCard({
   quickChips,
   activeMealFilter,
   upcomingMeal,
+  expandedEmpty: controlledExpandedEmpty,
+  onExpandEmpty,
+  onCollapseEmpty,
   estimating,
   analyzing,
   dateLoading,
@@ -42,7 +48,8 @@ export function MealCard({
   const { key, label, icon: Icon, color, bg, border } = meta;
   const fileRef = useRef<HTMLInputElement>(null);
   const [customText, setCustomText] = useState("");
-  const [expandedEmpty, setExpandedEmpty] = useState(false);
+  const [localExpandedEmpty, setLocalExpandedEmpty] = useState(false);
+  const expandedEmpty = controlledExpandedEmpty ?? localExpandedEmpty;
 
   const mealKcal = loggedItems.reduce((s, i) => s + i.calories, 0);
   const isEmptyInactiveOnMobile =
@@ -97,7 +104,10 @@ export function MealCard({
           {isEmptyInactiveOnMobile && (
             <button
               type="button"
-              onClick={() => setExpandedEmpty(true)}
+              onClick={() => {
+                setLocalExpandedEmpty(true);
+                onExpandEmpty?.();
+              }}
               className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white text-black text-[11px] font-bold transition-all active:scale-95"
             >
               <Plus className="w-3 h-3" />
@@ -140,7 +150,10 @@ export function MealCard({
             expandedEmpty && (
               <button
                 type="button"
-                onClick={() => setExpandedEmpty(false)}
+                onClick={() => {
+                  setLocalExpandedEmpty(false);
+                  onCollapseEmpty?.();
+                }}
                 aria-label="Collapse empty meal slot"
                 className="sm:hidden w-7 h-7 rounded-full bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white"
               >

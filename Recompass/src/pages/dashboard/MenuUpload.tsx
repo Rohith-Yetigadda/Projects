@@ -52,7 +52,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
         const reader = new FileReader();
         reader.onload = ev => {
           const url = (ev.target?.result as string) || "";
-          resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type });
+          resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type || "image/jpeg" });
         };
         reader.onerror = reject;
         reader.readAsDataURL(file);
@@ -63,7 +63,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
       const reader = new FileReader();
       reader.onload = ev => {
         const url = (ev.target?.result as string) || "";
-        resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type });
+        resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type || "image/jpeg" });
       };
       reader.onerror = reject;
       reader.readAsDataURL(file);
@@ -88,7 +88,18 @@ export default function MenuUpload() {
     if (!selected) return;
     setError("");
 
-    Array.from(selected).forEach(async file => {
+    const incoming = Array.from(selected);
+    const availableSlots = Math.max(0, 8 - files.length);
+    if (availableSlots === 0) {
+      setError("You can attach up to 8 menu files at once.");
+      e.target.value = "";
+      return;
+    }
+    if (incoming.length > availableSlots) {
+      setError("Up to 8 menu files are allowed per upload.");
+    }
+
+    incoming.slice(0, availableSlots).forEach(async file => {
       const isPdf = file.type === "application/pdf";
       const isImage = file.type.startsWith("image/");
       if (!isPdf && !isImage) {
@@ -156,7 +167,12 @@ export default function MenuUpload() {
         throw new Error("Could not parse menu data properly.");
       }
     } catch (err: any) {
-      setError(err.message || "An error occurred while reading the menu.");
+      const details = Array.isArray(err?.details)
+        ? err.details.join("; ")
+        : typeof err?.details === "string"
+        ? err.details
+        : "";
+      setError(details || err?.message || "An error occurred while reading the menu.");
     } finally {
       setIsExtracting(false);
     }

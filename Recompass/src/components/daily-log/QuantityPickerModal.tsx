@@ -41,9 +41,18 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeReqRef = useRef(0);
+  const userModifiedRef = useRef(false);
+  const cachedOnMountRef = useRef(Boolean(initialCached?.estimatedMacros));
+  const selectedRef = useRef(selected);
+  const customRef = useRef(custom);
 
   useEffect(() => {
-    if (initialCached?.estimatedMacros && retryNonce === 0) return;
+    selectedRef.current = selected;
+    customRef.current = custom;
+  }, [selected, custom]);
+
+  useEffect(() => {
+    if (cachedOnMountRef.current && retryNonce === 0) return;
 
     let cancelled = false;
     getFoodPortionProfileAI(cleaned)
@@ -52,26 +61,43 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
         setProfile(p);
         setIsLoadingProfile(false);
         setMacroError(null);
-        const def = p.defaultQuantity || p.presets[0] || "1 serving";
-        setSelected(prev => ((p.presets || []).includes(prev) ? prev : def));
-        if (p.estimatedMacros) {
-          setLiveMacros({ ...p.estimatedMacros, name: (p.cleanName || cleaned).toUpperCase() });
+        if (!userModifiedRef.current) {
+          const def = p.defaultQuantity || p.presets[0] || "1 serving";
+          setSelected(prev => ((p.presets || []).includes(prev) ? prev : def));
+          if (p.estimatedMacros) {
+            setLiveMacros({ ...p.estimatedMacros, name: (p.cleanName || cleaned).toUpperCase() });
+          }
+        } else if (p.estimatedMacros) {
+          const activeChoice = customRef.current.trim() || selectedRef.current;
+          if (activeChoice) {
+            const mult = parseQuantityMultiplier(activeChoice, cleaned);
+            setLiveMacros(prev =>
+              prev || {
+                calories: Math.max(1, Math.round(p.estimatedMacros!.calories * mult)),
+                protein: Math.max(0, Math.round(p.estimatedMacros!.protein * mult * 10) / 10),
+                carbs: Math.max(0, Math.round(p.estimatedMacros!.carbs * mult * 10) / 10),
+                fats: Math.max(0, Math.round(p.estimatedMacros!.fats * mult * 10) / 10),
+              }
+            );
+          }
         }
       })
       .catch(err => {
         if (cancelled) return;
         setIsLoadingProfile(false);
-        setMacroError(
-          err?.message === "INVALID_FOOD"
-            ? "Could not recognize this item as food."
-            : "Failed to estimate macros from Gemini. Tap retry."
-        );
+        if (!userModifiedRef.current) {
+          setMacroError(
+            err?.message === "INVALID_FOOD"
+              ? "Could not recognize this item as food."
+              : "Failed to estimate macros from Gemini. Tap retry."
+          );
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [cleaned, retryNonce, initialCached]);
+  }, [cleaned, retryNonce]);
 
   useEffect(() => {
     return () => {
@@ -227,6 +253,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
               key={p}
               type="button"
               onClick={() => {
+                userModifiedRef.current = true;
                 setSelected(p);
                 setCustom("");
                 triggerQuantityEstimate(p);
@@ -249,10 +276,16 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
           value={custom}
           onChange={e => {
             const val = e.target.value;
+            userModifiedRef.current = true;
             setCustom(val);
             setSelected("");
             if (val.trim()) {
               triggerQuantityEstimate(val);
+            } else {
+              if (debounceRef.current) clearTimeout(debounceRef.current);
+              activeReqRef.current += 1;
+              setEstimating(false);
+              setMacroError(null);
             }
           }}
           onKeyDown={e => e.key === "Enter" && confirm()}

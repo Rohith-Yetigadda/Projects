@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
+import { setCachedData } from "@/lib/dataCache";
 import { fastClassifyFood, migrateFoodCategory } from "@/lib/foodClassifier";
 import { batchClassifyForPantryWithAI } from "@/lib/geminiClassifier";
 import { db } from "@/lib/firebase/config";
@@ -18,11 +18,12 @@ export async function getGroceryItems(uid: string): Promise<GroceryItem[]> {
   if (isDemoUserId(uid)) {
     return structuredClone(getDemoState().groceries);
   }
-  const cached = getCachedData<GroceryItem[]>("grocery_items");
-  if (cached) return normalizeGroceries(cached);
 
   const snap = await getDoc(doc(db, "users", uid, "groceries", "current"));
-  if (!snap.exists()) return [];
+  if (!snap.exists()) {
+    setCachedData("grocery_items", []);
+    return [];
+  }
 
   const raw = Array.isArray(snap.data().items) ? snap.data().items : [];
   const migrated = normalizeGroceries(raw);
@@ -48,9 +49,11 @@ export async function addRestockItemsToGroceries(
   restockItems: Array<{ name: string; category?: string }>
 ): Promise<number> {
   const existing = await getGroceryItems(uid);
-  const existingLower = new Set(existing.map(g => g.name.toLowerCase()));
+  const activeLower = new Set(
+    existing.filter(g => !g.purchased).map(g => g.name.toLowerCase())
+  );
   const newOnes: GroceryItem[] = restockItems
-    .filter(item => !existingLower.has(item.name.toLowerCase()))
+    .filter(item => !activeLower.has(item.name.toLowerCase()))
     .map(item => ({
       id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
       name: item.name,
@@ -97,7 +100,7 @@ export async function transferGroceriesToPantry(
         updatedAt: new Date().toISOString(),
       };
     } else {
-      updated.push({
+      updated.unshift({
         id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
         name: resolvedName,
         category: resolvedCat,

@@ -71,8 +71,10 @@ export function getApiKey(): string {
     const envPath = path.resolve(process.cwd(), ".env");
     if (fsSync.existsSync(envPath)) {
       const raw = fsSync.readFileSync(envPath, "utf8");
-      const m = raw.match(/^AI_API_KEY=(.+)$/m);
-      if (m && m[1]) return m[1].trim().replace(/^["']|["']$/g, "");
+      for (const envName of ["AI_API_KEY", "GEMINI_API_KEY", "VITE_GEMINI_API_KEY"]) {
+        const m = raw.match(new RegExp(`^${envName}=(.+)$`, "m"));
+        if (m && m[1]) return m[1].trim().replace(/^["']|["']$/g, "");
+      }
     }
   } catch {
     // Ignore local .env fallback errors in serverless runtimes
@@ -91,7 +93,11 @@ function parseGeminiVersionScore(modelId: string): number {
 function isEligibleTextGenModel(modelId: string, supportedActions?: string[]): boolean {
   const id = modelId.toLowerCase();
   if (!id.startsWith("gemini-")) return false;
-  if (/(embed|tts|image|nano-banana|omni|genie|veo|lyria|robotics|transcribe|decision|aqa|customtools)/.test(id)) {
+  if (
+    /(embed|tts|image|nano-banana|omni|genie|veo|lyria|robotics|transcribe|decision|aqa|customtools|-live\b|native-audio|dialog|bidi)/.test(
+      id
+    )
+  ) {
     return false;
   }
   if (Array.isArray(supportedActions) && supportedActions.length > 0) {
@@ -159,7 +165,7 @@ export function extractInteractionText(interaction: Interactions.Interaction): s
         .map(c => c.text)
         .join("");
       if (chunk) textParts.unshift(chunk);
-    } else if (textParts.length > 0) {
+    } else if (textParts.length > 0 && step.type === "user_input") {
       break;
     }
   }
@@ -261,7 +267,13 @@ export async function runInteractionWithFallback(
   for (const c of baseChain) pushUnique(c);
 
   const tryCandidate = async (candidate: ModelCandidate): Promise<string> => {
-    const saveSticky = (thinkingLevel: ModelCandidate["thinkingLevel"]) => {
+    const validateAndCache = (outputText: string, thinkingLevel: ModelCandidate["thinkingLevel"]) => {
+      if (!outputText || !outputText.trim()) {
+        throw new Error(`Model ${candidate.model} returned empty response`);
+      }
+      if (params.expectJson) {
+        parseJsonResponse(outputText);
+      }
       const nextSticky = {
         model: candidate.model,
         thinkingLevel,
@@ -269,32 +281,30 @@ export async function runInteractionWithFallback(
       };
       if (params.tier === "reasoning") stickyReasoning = nextSticky;
       else stickyFast = nextSticky;
+      return outputText;
     };
 
     try {
       const { outputText, usedThinking } = await invokeCandidate(ai, candidate, params);
-      saveSticky(usedThinking);
-      return outputText;
+      return validateAndCache(outputText, usedThinking);
     } catch (err: any) {
       const msg = String(err?.message || err || "");
-      if (candidate.thinkingLevel === "minimal" && /thinking/i.test(msg)) {
+      const isThinkingError = /thinking|reasoning|invalid_argument|unsupported/i.test(msg);
+      if (candidate.thinkingLevel === "minimal" && isThinkingError) {
         try {
           const { outputText } = await invokeCandidate(ai, { model: candidate.model, thinkingLevel: "low" }, params);
-          saveSticky("low");
-          return outputText;
+          return validateAndCache(outputText, "low");
         } catch (lowErr: any) {
-          if (/thinking/i.test(String(lowErr?.message || lowErr || ""))) {
+          if (/thinking|reasoning|invalid_argument|unsupported/i.test(String(lowErr?.message || lowErr || ""))) {
             const { outputText } = await invokeCandidate(ai, candidate, params, true);
-            saveSticky("low");
-            return outputText;
+            return validateAndCache(outputText, "low");
           }
           throw lowErr;
         }
       }
-      if (/thinking/i.test(msg)) {
+      if (isThinkingError) {
         const { outputText } = await invokeCandidate(ai, candidate, params, true);
-        saveSticky(candidate.thinkingLevel);
-        return outputText;
+        return validateAndCache(outputText, candidate.thinkingLevel);
       }
       throw err;
     }

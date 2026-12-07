@@ -36,16 +36,19 @@ export function formatRelativeDateLabel(dateStr: string, todayStr: string = getL
 
 export function getCurrentUpcomingMeal(now: Date = new Date()): MealSlot {
   const hour = now.getHours();
-  if (hour < 10) return "breakfast";
-  if (hour < 15) return "lunch";
-  if (hour < 18) return "snacks";
+  const min = now.getMinutes();
+  const decimalHour = hour + min / 60;
+  if (decimalHour < 11) return "breakfast";
+  if (decimalHour < 16.5) return "lunch";
   return "dinner";
 }
 
 export function getCurrentMealIndex(now: Date = new Date()): 0 | 1 | 2 {
   const hour = now.getHours();
-  if (hour < 11) return 0;
-  if (hour < 16) return 1;
+  const min = now.getMinutes();
+  const decimalHour = hour + min / 60;
+  if (decimalHour < 11) return 0;
+  if (decimalHour < 16.5) return 1;
   return 2;
 }
 

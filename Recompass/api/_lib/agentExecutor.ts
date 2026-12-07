@@ -38,9 +38,37 @@ function createItemId(suffixLen = 5): string {
   return Date.now().toString() + Math.random().toString(36).slice(2, 2 + suffixLen);
 }
 
+function isValidCalendarDate(val: unknown): val is string {
+  if (typeof val !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
 function resolveTodayStr(localDate?: string): string {
-  if (localDate && /^\d{4}-\d{2}-\d{2}$/.test(localDate)) return localDate;
+  if (isValidCalendarDate(localDate)) return localDate;
   return new Date().toISOString().split("T")[0];
+}
+
+function buildCleanLogDoc(existing: Record<string, any> | null, targetDate: string, overrides?: Partial<Record<MealType, any[]>>) {
+  const nextDoc: Record<string, any> = {
+    date: targetDate,
+    breakfast: Array.isArray(existing?.breakfast) ? existing.breakfast.slice(0, 100) : [],
+    lunch: Array.isArray(existing?.lunch) ? existing.lunch.slice(0, 100) : [],
+    dinner: Array.isArray(existing?.dinner) ? existing.dinner.slice(0, 100) : [],
+    snacks: Array.isArray(existing?.snacks) ? existing.snacks.slice(0, 100) : [],
+  };
+  if (overrides) {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (Array.isArray(v)) nextDoc[k] = v.slice(0, 100);
+    }
+  }
+  nextDoc.totals = recalcTotals(nextDoc);
+  return nextDoc;
 }
 
 function normalizeMealType(raw: unknown, fallback: MealType = "lunch"): MealType {
@@ -116,7 +144,7 @@ async function classifyPurchasedGroceriesOnServer(
 }
 
 export function extractRawCommands(rawText: string): { cleanText: string; rawCommands: unknown[] } {
-  const commandRegex = /```command\n([\s\S]*?)\n```/g;
+  const commandRegex = /```command[^\S\r\n]*\r?\n([\s\S]*?)\r?\n```/g;
   const rawCommands: unknown[] = [];
   let match: RegExpExecArray | null;
   while ((match = commandRegex.exec(rawText)) !== null) {
@@ -128,7 +156,7 @@ export function extractRawCommands(rawText: string): { cleanText: string; rawCom
   }
 
   const cleanText = rawText
-    .replace(/```command\n[\s\S]*?\n```/g, "")
+    .replace(/```command[^\S\r\n]*\r?\n[\s\S]*?\r?\n```/g, "")
     .replace(/^(?:✅|🔄|🗑️|🛒|📦|🎯|👤)\s*\*.*?\*\s*$/gm, "")
     .trim();
 
@@ -194,7 +222,7 @@ export async function executeCompassCommandsFromText(
           const mealType = normalizeMealType(actionData.mealType, "snacks");
           const macros = clampMacroRecord(actionData);
           const entry = {
-            id: Date.now().toString(),
+            id: createItemId(),
             name: String(actionData.foodName || "MEAL").toUpperCase().slice(0, 140),
             quantity: String(actionData.quantity || "1 serving").slice(0, 60),
             ...macros,
@@ -217,21 +245,20 @@ export async function executeCompassCommandsFromText(
 
         case "UPDATE_MEAL": {
           const existing = await db.getUserDoc(ctx, `logs/${today}`);
-          if (existing) {
+          const targetName = String(actionData.foodName || "").toLowerCase().trim();
+          const hasId = Boolean(actionData.id);
+          if (existing && (targetName || hasId)) {
             const mealType = normalizeMealType(actionData.mealType, "lunch");
-            const targetName = String(actionData.foodName || "").toLowerCase().trim();
             const currentItems: any[] = Array.isArray(existing[mealType]) ? existing[mealType] : [];
             let matched = false;
             const updatedName = String(actionData.updatedName || actionData.foodName || "MEAL").toUpperCase().slice(0, 140);
             const macros = clampMacroRecord(actionData);
             const updated = currentItems.map(item => {
               const lowerItem = String(item?.name || "").toLowerCase();
-              if (
-                !matched &&
-                (lowerItem.includes(targetName) ||
-                  targetName.includes(lowerItem) ||
-                  (actionData.id && item.id === actionData.id))
-              ) {
+              const isMatch =
+                (targetName && (lowerItem.includes(targetName) || targetName.includes(lowerItem))) ||
+                (hasId && item.id === actionData.id);
+              if (!matched && isMatch) {
                 matched = true;
                 return {
                   ...item,
@@ -246,59 +273,60 @@ export async function executeCompassCommandsFromText(
               }
               return item;
             });
-            const nextDoc = { ...existing, [mealType]: updated, date: today };
-            nextDoc.totals = recalcTotals(nextDoc);
-            await db.setUserDoc(ctx, `logs/${today}`, nextDoc);
-            pushAction(
-              {
-                type: "UPDATE_MEAL",
-                title: "Meal Record Updated",
-                description: `Updated "${updatedName}" in ${mealType} (${macros.calories} kcal • P: ${macros.protein}g, C: ${macros.carbs}g)`,
-                store: "nutrition",
-                status: "success",
-                details: actionData,
-              },
-              today
-            );
+            if (matched) {
+              const nextDoc = buildCleanLogDoc(existing, today, { [mealType]: updated });
+              await db.setUserDoc(ctx, `logs/${today}`, nextDoc);
+              pushAction(
+                {
+                  type: "UPDATE_MEAL",
+                  title: "Meal Record Updated",
+                  description: `Updated "${updatedName}" in ${mealType} (${macros.calories} kcal • P: ${macros.protein}g, C: ${macros.carbs}g)`,
+                  store: "nutrition",
+                  status: "success",
+                  details: actionData,
+                },
+                today
+              );
+            }
           }
           break;
         }
 
         case "REMOVE_MEAL": {
           const existing = await db.getUserDoc(ctx, `logs/${today}`);
-          if (existing) {
+          const targetName = String(actionData.foodName || "").toLowerCase().trim();
+          const hasId = Boolean(actionData.id);
+          if (existing && (targetName || hasId)) {
             const mealType = normalizeMealType(actionData.mealType, "lunch");
-            const targetName = String(actionData.foodName || "").toLowerCase().trim();
             let removed = false;
             const filtered = (Array.isArray(existing[mealType]) ? existing[mealType] : []).filter(
               (item: any) => {
                 const lowerItem = String(item?.name || "").toLowerCase();
-                if (
-                  !removed &&
-                  (lowerItem.includes(targetName) ||
-                    targetName.includes(lowerItem) ||
-                    (actionData.id && item.id === actionData.id))
-                ) {
+                const isMatch =
+                  (targetName && (lowerItem.includes(targetName) || targetName.includes(lowerItem))) ||
+                  (hasId && item.id === actionData.id);
+                if (!removed && isMatch) {
                   removed = true;
                   return false;
                 }
                 return true;
               }
             );
-            const nextDoc = { ...existing, [mealType]: filtered, date: today };
-            nextDoc.totals = recalcTotals(nextDoc);
-            await db.setUserDoc(ctx, `logs/${today}`, nextDoc);
-            pushAction(
-              {
-                type: "REMOVE_MEAL",
-                title: "Food Item Deleted",
-                description: `Removed "${actionData.foodName || ""}" from ${mealType}`,
-                store: "nutrition",
-                status: "success",
-                details: actionData,
-              },
-              today
-            );
+            if (removed) {
+              const nextDoc = buildCleanLogDoc(existing, today, { [mealType]: filtered });
+              await db.setUserDoc(ctx, `logs/${today}`, nextDoc);
+              pushAction(
+                {
+                  type: "REMOVE_MEAL",
+                  title: "Food Item Deleted",
+                  description: `Removed "${actionData.foodName || ""}" from ${mealType}`,
+                  store: "nutrition",
+                  status: "success",
+                  details: actionData,
+                },
+                today
+              );
+            }
           }
           break;
         }
@@ -331,11 +359,13 @@ export async function executeCompassCommandsFromText(
         }
 
         case "LOG_DATE_MEAL": {
-          const targetDate = resolveTodayStr(typeof actionData.date === "string" ? actionData.date : today);
+          const requestedDate = typeof actionData.date === "string" ? actionData.date.trim() : today;
+          if (!isValidCalendarDate(requestedDate)) break;
+          const targetDate = requestedDate;
           const mealType = normalizeMealType(actionData.mealType, "lunch");
           const macros = clampMacroRecord(actionData);
           const entry = {
-            id: Date.now().toString(),
+            id: createItemId(),
             name: String(actionData.foodName || "MEAL").toUpperCase().slice(0, 140),
             quantity: String(actionData.quantity || "1 serving").slice(0, 60),
             ...macros,
@@ -357,33 +387,39 @@ export async function executeCompassCommandsFromText(
         }
 
         case "REMOVE_DATE_MEAL": {
-          const targetDate = resolveTodayStr(typeof actionData.date === "string" ? actionData.date : today);
+          const requestedDate = typeof actionData.date === "string" ? actionData.date.trim() : today;
+          const targetName = String(actionData.foodName || "").toLowerCase().trim();
+          if (!isValidCalendarDate(requestedDate) || !targetName) break;
+          const targetDate = requestedDate;
           const existing = await db.getUserDoc(ctx, `logs/${targetDate}`);
           if (existing) {
             const mealType = normalizeMealType(actionData.mealType, "lunch");
-            const targetName = String(actionData.foodName || "").toLowerCase().trim();
-            const filtered = (Array.isArray(existing[mealType]) ? existing[mealType] : []).filter(
+            const prevItems: any[] = Array.isArray(existing[mealType]) ? existing[mealType] : [];
+            const filtered = prevItems.filter(
               (item: any) => !String(item?.name || "").toLowerCase().includes(targetName)
             );
-            const nextDoc = { ...existing, [mealType]: filtered, date: targetDate };
-            nextDoc.totals = recalcTotals(nextDoc);
-            await db.setUserDoc(ctx, `logs/${targetDate}`, nextDoc);
-            pushAction(
-              {
-                type: "REMOVE_DATE_MEAL",
-                title: "Historical Food Record Removed",
-                description: `Removed "${actionData.foodName || ""}" from ${targetDate}`,
-                store: "nutrition",
-                status: "success",
-              },
-              targetDate
-            );
+            if (filtered.length !== prevItems.length) {
+              const nextDoc = buildCleanLogDoc(existing, targetDate, { [mealType]: filtered });
+              await db.setUserDoc(ctx, `logs/${targetDate}`, nextDoc);
+              pushAction(
+                {
+                  type: "REMOVE_DATE_MEAL",
+                  title: "Historical Food Record Removed",
+                  description: `Removed "${actionData.foodName || ""}" from ${targetDate}`,
+                  store: "nutrition",
+                  status: "success",
+                },
+                targetDate
+              );
+            }
           }
           break;
         }
 
         case "CLEAR_DATE_LOGS": {
-          const targetDate = resolveTodayStr(typeof actionData.date === "string" ? actionData.date : today);
+          const requestedDate = typeof actionData.date === "string" ? actionData.date.trim() : "";
+          if (!isValidCalendarDate(requestedDate)) break;
+          const targetDate = requestedDate;
           await db.setUserDoc(
             ctx,
             `logs/${targetDate}`,
@@ -413,7 +449,7 @@ export async function executeCompassCommandsFromText(
         case "ADD_STAPLE": {
           const macros = clampMacroRecord(actionData);
           const staple = {
-            id: "staple_" + Date.now(),
+            id: "staple_" + createItemId(4),
             name: String(actionData.name || "Custom Recipe").trim().slice(0, 120),
             recipe: String(actionData.recipe || actionData.name || "").trim().slice(0, 400),
             portionSize: String(actionData.portionSize || "1 serving").slice(0, 60),
@@ -426,7 +462,7 @@ export async function executeCompassCommandsFromText(
           await db.setUserDoc(
             ctx,
             "staples/current",
-            { items: [staple, ...existingItems], lastUpdated: new Date().toISOString() },
+            { items: [staple, ...existingItems].slice(0, 150), lastUpdated: new Date().toISOString() },
             { merge: true }
           );
           pushAction({
@@ -442,10 +478,16 @@ export async function executeCompassCommandsFromText(
 
         case "REMOVE_STAPLE": {
           const targetName = String(actionData.name || "").toLowerCase().trim();
+          const hasId = Boolean(actionData.id);
+          if (!targetName && !hasId) break;
           const docData = await db.getUserDoc(ctx, "staples/current");
           const existingItems: any[] = Array.isArray(docData?.items) ? docData.items : [];
           const filtered = existingItems.filter(
-            s => !(String(s?.name || "").toLowerCase().includes(targetName) || (actionData.id && s.id === actionData.id))
+            s =>
+              !(
+                (targetName && String(s?.name || "").toLowerCase().includes(targetName)) ||
+                (hasId && s.id === actionData.id)
+              )
           );
           if (filtered.length !== existingItems.length) {
             await db.setUserDoc(
@@ -467,19 +509,21 @@ export async function executeCompassCommandsFromText(
 
         case "LOG_STAPLE": {
           const targetName = String(actionData.stapleName || actionData.name || "").toLowerCase().trim();
+          if (!targetName) break;
           const mealType = normalizeMealType(actionData.mealType, "snacks");
           const docData = await db.getUserDoc(ctx, "staples/current");
           const existingItems: any[] = Array.isArray(docData?.items) ? docData.items : [];
           const found = existingItems.find(item => String(item?.name || "").toLowerCase().includes(targetName));
           if (found) {
             const entry = {
-              id: Date.now().toString(),
+              id: createItemId(),
               name: String(found.name || "").toUpperCase(),
               quantity: found.portionSize || "1 serving",
               ...clampMacroRecord(found),
               loggedAt: new Date().toISOString(),
             };
             await appendMealToDate(ctx, today, mealType, entry);
+            touchedStores.add("nutrition");
             pushAction(
               {
                 type: "LOG_STAPLE",
@@ -504,8 +548,14 @@ export async function executeCompassCommandsFromText(
                 ? String(actionData.category)
                 : classified.category;
             let unit = String(actionData.unit || classified.unit || "pcs");
-            if (unit === "jar" || unit === "bottle") unit = "g";
-            const quantity = Math.max(0, Number(actionData.quantity) || classified.quantity || 1);
+            let quantity = Math.max(0, Number(actionData.quantity) || classified.quantity || 1);
+            if (unit === "jar") {
+              unit = "g";
+              if (!actionData.quantity) quantity = 350;
+            } else if (unit === "bottle") {
+              unit = "ml";
+              if (!actionData.quantity) quantity = 500;
+            }
 
             const pantryDoc = await db.getUserDoc(ctx, "pantry/current");
             const currentItems: any[] = Array.isArray(pantryDoc?.items) ? [...pantryDoc.items] : [];
@@ -517,20 +567,19 @@ export async function executeCompassCommandsFromText(
                 updatedAt: new Date().toISOString(),
               };
             } else {
-              currentItems.push({
+              currentItems.unshift({
                 id: createItemId(),
                 name: rawName,
                 category,
                 quantity,
                 unit,
-                lowStockThreshold: 1,
                 updatedAt: new Date().toISOString(),
               });
             }
             await db.setUserDoc(
               ctx,
               "pantry/current",
-              { items: currentItems, lastUpdated: new Date().toISOString() },
+              { items: currentItems.slice(0, 300), lastUpdated: new Date().toISOString() },
               { merge: true }
             );
             pushAction({
@@ -658,9 +707,11 @@ export async function executeCompassCommandsFromText(
             if (lowItems.length > 0) {
               const grocDoc = await db.getUserDoc(ctx, "groceries/current");
               const currentGroc: any[] = Array.isArray(grocDoc?.items) ? grocDoc.items : [];
-              const existingNames = new Set(currentGroc.map(i => String(i?.name || "").toLowerCase()));
+              const activeNames = new Set(
+                currentGroc.filter(i => !i?.purchased).map(i => String(i?.name || "").toLowerCase())
+              );
               const toAdd = lowItems
-                .filter(p => !existingNames.has(p.name.toLowerCase()))
+                .filter(p => !activeNames.has(p.name.toLowerCase()))
                 .map(p => ({
                   id: createItemId(),
                   name: p.name,
@@ -670,7 +721,7 @@ export async function executeCompassCommandsFromText(
               await db.setUserDoc(
                 ctx,
                 "groceries/current",
-                { items: [...currentGroc, ...toAdd], lastUpdated: new Date().toISOString() },
+                { items: [...currentGroc, ...toAdd].slice(0, 300), lastUpdated: new Date().toISOString() },
                 { merge: true }
               );
               pushAction({
@@ -843,7 +894,7 @@ export async function executeCompassCommandsFromText(
                     updatedAt: new Date().toISOString(),
                   };
                 } else {
-                  pantryItems.push({
+                  pantryItems.unshift({
                     id: createItemId(),
                     name: resolvedName,
                     category: resolvedCat,
@@ -858,7 +909,7 @@ export async function executeCompassCommandsFromText(
                 db.setUserDoc(
                   ctx,
                   "pantry/current",
-                  { items: pantryItems, lastUpdated: new Date().toISOString() },
+                  { items: pantryItems.slice(0, 300), lastUpdated: new Date().toISOString() },
                   { merge: true }
                 ),
                 db.setUserDoc(
@@ -946,11 +997,22 @@ export async function executeCompassCommandsFromText(
         }
 
         case "UPDATE_GOAL": {
-          const goal = String(actionData.goal || "recomp");
+          const goal = String(actionData.goal || "recomp").trim().slice(0, 40) || "recomp";
+          const existingProfile = await db.getUserDoc(ctx, "profile/main");
+          const prevOverrides =
+            existingProfile?.targetOverrides && typeof existingProfile.targetOverrides === "object"
+              ? existingProfile.targetOverrides
+              : {};
           await db.setUserDoc(
             ctx,
             "profile/main",
-            { goal, targetOverrides: { enabled: false } },
+            {
+              goal,
+              targetOverrides: {
+                ...prevOverrides,
+                enabled: false,
+              },
+            },
             { merge: true }
           );
           pushAction({
@@ -964,7 +1026,12 @@ export async function executeCompassCommandsFromText(
         }
 
         case "UPDATE_WEIGHT": {
-          const rawWeight = Number(actionData.weight) || opts.currentWeightFallback || 70;
+          const parsedWeight = Number(actionData.weight);
+          const rawWeight =
+            Number.isFinite(parsedWeight) && parsedWeight > 0
+              ? parsedWeight
+              : opts.currentWeightFallback || 0;
+          if (!Number.isFinite(rawWeight) || rawWeight <= 0) break;
           const newWeight = Math.min(250, Math.max(30, Math.round(rawWeight * 10) / 10));
           const weightDoc = await db.getUserDoc(ctx, "weights/history");
           const existingWeights: any[] = Array.isArray(weightDoc?.entries) ? weightDoc.entries : [];
@@ -995,14 +1062,32 @@ export async function executeCompassCommandsFromText(
 
         case "UPDATE_PROFILE": {
           const updates: Record<string, any> = {};
-          if (actionData.age) updates.age = Math.min(120, Math.max(10, Number(actionData.age)));
-          if (actionData.height) updates.height = Math.min(250, Math.max(90, Number(actionData.height)));
-          if (actionData.name) updates.name = String(actionData.name).slice(0, 100);
-          if (actionData.gender) updates.gender = String(actionData.gender);
-          if (actionData.activityLevel || actionData.activity) {
-            updates.activity = String(actionData.activity || actionData.activityLevel);
+          const ageNum = Number(actionData.age);
+          if (actionData.age !== undefined && Number.isFinite(ageNum) && ageNum >= 10 && ageNum <= 120) {
+            updates.age = Math.round(ageNum);
           }
-          if (actionData.diet) updates.diet = String(actionData.diet);
+          const heightNum = Number(actionData.height);
+          if (
+            actionData.height !== undefined &&
+            Number.isFinite(heightNum) &&
+            heightNum >= 90 &&
+            heightNum <= 250
+          ) {
+            updates.height = Math.round(heightNum);
+          }
+          if (typeof actionData.name === "string" && actionData.name.trim()) {
+            updates.name = actionData.name.trim().slice(0, 120);
+          }
+          if (typeof actionData.gender === "string" && actionData.gender.trim()) {
+            updates.gender = actionData.gender.trim().slice(0, 32);
+          }
+          const actRaw = actionData.activity ?? actionData.activityLevel;
+          if (typeof actRaw === "string" && actRaw.trim()) {
+            updates.activity = actRaw.trim().slice(0, 32);
+          }
+          if (typeof actionData.diet === "string" && actionData.diet.trim()) {
+            updates.diet = actionData.diet.trim().slice(0, 32);
+          }
           if (Object.keys(updates).length > 0) {
             await db.setUserDoc(ctx, "profile/main", updates, { merge: true });
             pushAction({
@@ -1018,12 +1103,16 @@ export async function executeCompassCommandsFromText(
 
         case "UPDATE_TARGETS": {
           const fallback = opts.customTargetsFallback || {};
+          const cal = Number(actionData.calories);
+          const prot = Number(actionData.protein);
+          const carb = Number(actionData.carbs);
+          const fat = Number(actionData.fats);
           const overrides = {
             enabled: true,
-            calories: Math.max(500, Math.round(Number(actionData.calories) || fallback.calories || 2000)),
-            protein: Math.max(10, Math.round(Number(actionData.protein) || fallback.protein || 120)),
-            carbs: Math.max(10, Math.round(Number(actionData.carbs) || fallback.carbs || 200)),
-            fats: Math.max(10, Math.round(Number(actionData.fats) || fallback.fats || 60)),
+            calories: Math.min(20000, Math.max(500, Math.round(Number.isFinite(cal) && cal > 0 ? cal : fallback.calories || 2000))),
+            protein: Math.min(2000, Math.max(10, Math.round(Number.isFinite(prot) && prot > 0 ? prot : fallback.protein || 120))),
+            carbs: Math.min(3000, Math.max(10, Math.round(Number.isFinite(carb) && carb > 0 ? carb : fallback.carbs || 200))),
+            fats: Math.min(1000, Math.max(10, Math.round(Number.isFinite(fat) && fat > 0 ? fat : fallback.fats || 60))),
           };
           await db.setUserDoc(ctx, "profile/main", { targetOverrides: overrides }, { merge: true });
           pushAction({
@@ -1037,7 +1126,17 @@ export async function executeCompassCommandsFromText(
         }
 
         case "RESET_TARGETS": {
-          await db.setUserDoc(ctx, "profile/main", { targetOverrides: { enabled: false } }, { merge: true });
+          const existingProfile = await db.getUserDoc(ctx, "profile/main");
+          const prevOverrides =
+            existingProfile?.targetOverrides && typeof existingProfile.targetOverrides === "object"
+              ? existingProfile.targetOverrides
+              : {};
+          await db.setUserDoc(
+            ctx,
+            "profile/main",
+            { targetOverrides: { ...prevOverrides, enabled: false } },
+            { merge: true }
+          );
           pushAction({
             type: "RESET_TARGETS",
             title: "Dynamic Targets Restored",

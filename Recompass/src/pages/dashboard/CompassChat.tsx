@@ -30,7 +30,13 @@ function compressImageFile(file: File, maxWidth = 768): Promise<string> {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", 0.72));
+        let quality = 0.72;
+        let out = canvas.toDataURL("image/jpeg", quality);
+        while (out.length > 650_000 && quality > 0.35) {
+          quality -= 0.12;
+          out = canvas.toDataURL("image/jpeg", quality);
+        }
+        resolve(out);
       } else {
         const reader = new FileReader();
         reader.onload = ev => resolve((ev.target?.result as string) || "");
@@ -69,6 +75,7 @@ export default function CompassChat() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [mimeType, setMimeType] = useState<string>("");
   const endRef = useRef<HTMLDivElement>(null);
+  const skipNextSessionLoadRef = useRef<string | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -96,6 +103,11 @@ export default function CompassChat() {
       Promise.resolve().then(() => {
         setIsInitializing(false);
       });
+      return;
+    }
+
+    if (skipNextSessionLoadRef.current === currentSessionId) {
+      skipNextSessionLoadRef.current = null;
       return;
     }
 
@@ -137,7 +149,8 @@ export default function CompassChat() {
   const handleImagePick = async (file: File) => {
     try {
       const compressed = await compressImageFile(file, 768);
-      setMimeType("image/jpeg");
+      const mimeMatch = compressed.match(/^data:([^;]+);base64,/i);
+      setMimeType(mimeMatch?.[1] || file.type || "image/jpeg");
       setSelectedImage(compressed);
     } catch (err) {
       console.error("Image compression failed:", err);
@@ -182,9 +195,15 @@ export default function CompassChat() {
     try {
       const title =
         rawText.trim().slice(0, 30) + (rawText.trim().length > 30 ? "..." : "") || "Photo Analysis";
-      const sessionRes = await createOrTouchChatSession(currentUser.uid, currentSessionId, title);
+      const existingSessionTitle = sessions.find(s => s.id === currentSessionId)?.title;
+      const sessionRes = await createOrTouchChatSession(
+        currentUser.uid,
+        currentSessionId,
+        existingSessionTitle || title
+      );
       const targetSessionId = sessionRes.sessionId;
       if (sessionRes.isNew) {
+        skipNextSessionLoadRef.current = targetSessionId;
         setCurrentSessionId(targetSessionId);
         setSessions(prev => [sessionRes.session, ...prev]);
       }
@@ -192,10 +211,10 @@ export default function CompassChat() {
       await appendChatMessage(currentUser.uid, targetSessionId, {
         role: userMsg.role,
         text: userMsg.text,
-        image: userMsg.image || null,
+        image: userMsg.image && userMsg.image.length <= 680_000 ? userMsg.image : null,
       });
 
-      const apiHistory = messages.map(m => ({
+      const apiHistory = messages.slice(-24).map(m => ({
         role: m.role,
         text: m.text || "Attached an image.",
       }));
@@ -233,9 +252,9 @@ export default function CompassChat() {
       });
 
       if ((result.touchedStores || []).includes("profile")) {
-        refreshProfile().catch(() => {});
+        await refreshProfile().catch(() => {});
       }
-      if ((result.actions || []).length > 0) {
+      if ((result.actions || []).length > 0 && !(result.touchedStores || []).includes("profile")) {
         loadContextData().catch(() => {});
       }
     } catch (err) {

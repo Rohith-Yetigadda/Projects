@@ -18,8 +18,8 @@ export const DEMO_PROFILE: UserProfile = {
   gender: "male",
   activity: "moderate",
   diet: "eggetarian",
-  cookingSkill: "intermediate",
-  budget: "moderate",
+  cookingSkill: "basic",
+  budget: "3000",
   targetOverrides: { enabled: false },
   createdAt: "2026-01-10T08:00:00.000Z",
 };

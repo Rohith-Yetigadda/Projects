@@ -9,7 +9,7 @@ export interface CookPreferencesState {
   customGear: string[];
 }
 
-export async function getCookPreferences(uid: string): Promise<CookPreferencesState> {
+export function readLocalCookPreferences(uid: string): CookPreferencesState {
   if (isDemoUserId(uid)) {
     const state = getDemoState();
     return {
@@ -17,7 +17,6 @@ export async function getCookPreferences(uid: string): Promise<CookPreferencesSt
       customGear: [...state.customGear],
     };
   }
-
   let localSaved: Recipe[] = [];
   let localGear: string[] = [];
   try {
@@ -30,6 +29,17 @@ export async function getCookPreferences(uid: string): Promise<CookPreferencesSt
   } catch {
     // Ignore local storage errors
   }
+  return { savedRecipes: localSaved, customGear: localGear };
+}
+
+export async function getCookPreferences(uid: string): Promise<CookPreferencesState> {
+  if (isDemoUserId(uid)) {
+    return readLocalCookPreferences(uid);
+  }
+
+  const { savedRecipes: localSaved0, customGear: localGear0 } = readLocalCookPreferences(uid);
+  let localSaved = localSaved0;
+  let localGear = localGear0;
 
   try {
     const snap = await getDoc(doc(db, "users", uid, "cook", "preferences"));
@@ -138,5 +148,8 @@ export async function generateCookRecipesAI(payload: {
   skillLevel: string;
 }): Promise<Recipe[]> {
   const data = await postCompassApi<Recipe[]>("generate_recipes", payload);
-  return Array.isArray(data) ? data : [];
+  if (!Array.isArray(data)) {
+    throw new Error("Could not generate structured recipes. Please retry.");
+  }
+  return data;
 }

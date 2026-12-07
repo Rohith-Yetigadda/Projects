@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { clearCachedData, getCachedData, setCachedData } from "@/lib/dataCache";
+import { clearCachedData, setCachedData } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import {
   cleanFoodName,
@@ -46,18 +46,6 @@ export async function getDailyLog(uid: string, dateStr: string): Promise<DayLog>
     return found ? structuredClone(found) : { ...EMPTY_DAY_LOG, date: dateStr };
   }
 
-  const cached = getCachedData<DayLog>("daily_log_" + dateStr);
-  if (cached) {
-    return {
-      date: dateStr,
-      breakfast: cached.breakfast || [],
-      lunch: cached.lunch || [],
-      dinner: cached.dinner || [],
-      snacks: cached.snacks || [],
-      totals: cached.totals || recalculateDayTotals(cached),
-    };
-  }
-
   const snap = await getDoc(doc(db, "users", uid, "logs", dateStr));
   if (snap.exists()) {
     const raw = snap.data() as DayLog;
@@ -74,7 +62,6 @@ export async function getDailyLog(uid: string, dateStr: string): Promise<DayLog>
   }
 
   const fresh: DayLog = { ...EMPTY_DAY_LOG, date: dateStr };
-  setDoc(doc(db, "users", uid, "logs", dateStr), fresh, { merge: true }).catch(() => {});
   setCachedData("daily_log_" + dateStr, fresh);
   return fresh;
 }
@@ -99,9 +86,9 @@ export async function saveDailyLog(
     return payload;
   }
 
-  await setDoc(doc(db, "users", uid, "logs", dateStr), payload);
   setCachedData("daily_log_" + dateStr, payload);
   clearCachedData("progress_7_days_v2");
+  await setDoc(doc(db, "users", uid, "logs", dateStr), payload);
   return payload;
 }
 

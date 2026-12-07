@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { updateUserProfile } from "@/services/profileService";
 import { signOutFirebaseUser } from "@/services/authService";
@@ -30,20 +30,49 @@ function toProfileFormState(userProfile: Record<string, any> | null) {
 
 export default function Profile() {
   const { userProfile } = useAuth();
+  const [activeTab, setActiveTab] = useState<"vitals" | "targets">("vitals");
+  const [saveSuccess, setSaveSuccess] = useState(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerSaveSuccess = () => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    setSaveSuccess(true);
+    saveTimerRef.current = setTimeout(() => setSaveSuccess(false), 3000);
+  };
+
   const profileKey = userProfile ? JSON.stringify(userProfile) : "empty";
-  return <ProfileContent key={profileKey} />;
+  return (
+    <ProfileContent
+      key={profileKey}
+      activeTab={activeTab}
+      setActiveTab={setActiveTab}
+      saveSuccess={saveSuccess}
+      onResetSaveSuccess={() => setSaveSuccess(false)}
+      onSaveSuccess={triggerSaveSuccess}
+    />
+  );
 }
 
-function ProfileContent() {
+function ProfileContent({
+  activeTab,
+  setActiveTab,
+  saveSuccess,
+  onResetSaveSuccess,
+  onSaveSuccess,
+}: {
+  activeTab: "vitals" | "targets";
+  setActiveTab: (tab: "vitals" | "targets") => void;
+  saveSuccess: boolean;
+  onResetSaveSuccess: () => void;
+  onSaveSuccess: () => void;
+}) {
   const { currentUser, userProfile, refreshProfile, isDemo, exitDemoMode } = useAuth();
   const navigate = useNavigate();
-  
+
   const [saving, setSaving] = useState(false);
-  const [saveSuccess, setSaveSuccess] = useState(false);
   const [validationError, setValidationError] = useState("");
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
-  const [activeTab, setActiveTab] = useState<"vitals" | "targets">("vitals");
-  
+
   const [data, setData] = useState(() => toProfileFormState(userProfile));
 
   // Auto-calculated preview via centralized sports nutrition target engine (always passes current bio + goal)
@@ -115,7 +144,7 @@ function ProfileContent() {
     }
 
     setSaving(true);
-    setSaveSuccess(false);
+    onResetSaveSuccess();
     try {
       const updates = {
         name: data.name.trim() || "Student",
@@ -146,9 +175,8 @@ function ProfileContent() {
             }
       };
       await updateUserProfile(currentUser.uid, updates);
+      onSaveSuccess();
       await refreshProfile();
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3000);
     } catch (e) {
       console.error(e);
       setValidationError("Failed to save profile settings. Please retry.");

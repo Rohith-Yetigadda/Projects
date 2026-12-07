@@ -53,9 +53,7 @@ export function useDailyLog(
 ) {
   const today = getLocalDateStr();
   const resolvedDateFromParam = isValidDateStr(dateParam) && dateParam <= today ? dateParam : today;
-
-  const [manualDate, setManualDate] = useState<string | null>(null);
-  const selectedDate = dateParam ? resolvedDateFromParam : manualDate || today;
+  const selectedDate = dateParam ? resolvedDateFromParam : today;
 
   const selectedDateRef = useRef<string>(selectedDate);
   useEffect(() => {
@@ -129,7 +127,6 @@ export function useDailyLog(
     (nextDate: string) => {
       if (!isValidDateStr(nextDate) || nextDate > today) return;
       setPhotoItems(null);
-      setManualDate(nextDate);
       selectedDateRef.current = nextDate;
       onDateParamChange(nextDate);
     },
@@ -304,6 +301,8 @@ export function useDailyLog(
               hasMenu: expectedMenuItems.length > 0,
               menuItems: expectedMenuItems,
             });
+          } else if (result.error === "NETWORK_ERROR") {
+            showToast("Failed to analyze image with Gemini. Please try again!", "warning", 4500);
           } else {
             showToast(
               "No food detected in this photo. Please upload a clear photo of your meal or plate!",

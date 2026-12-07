@@ -25,6 +25,7 @@ import {
   generateCookRecipesAI,
   getCookPreferences,
   readCachedGeneratedRecipes,
+  readLocalCookPreferences,
   saveCookPreferences,
   writeCachedGeneratedRecipes,
 } from "@/services/cookService";
@@ -77,6 +78,10 @@ export default function Cook() {
       const cachedGenerated = readCachedGeneratedRecipes(currentUser.uid);
       setRecipes(cachedGenerated);
       if (cachedGenerated.length > 0) setIsFormCollapsed(true);
+
+      const localPrefs = readLocalCookPreferences(currentUser.uid);
+      setSavedRecipes(localPrefs.savedRecipes);
+      setCustomGearList(localPrefs.customGear);
 
       getCookPreferences(currentUser.uid).then(prefs => {
         if (!isMounted) return;
@@ -246,8 +251,11 @@ export default function Cook() {
     if (!currentUser || !restockAlertItems?.length) return;
     setAddingToGroceries(true);
     try {
-      await addRestockItemsToGroceries(currentUser.uid, restockAlertItems);
+      const addedCount = await addRestockItemsToGroceries(currentUser.uid, restockAlertItems);
       setAddedToGroceries(true);
+      if (addedCount === 0) {
+        setErrorMsg(null);
+      }
     } catch (err) {
       console.error("Error adding low stock items to groceries:", err);
     } finally {
@@ -287,32 +295,36 @@ export default function Cook() {
 
       let deductedSummary = "";
       if (autoDeductPantry && pantryItems.length > 0) {
-        const impacts = getRecipePantryImpact(recipe.ingredients, pantryItems, recipe.pantryDeductions);
-        const updatedPantry = applyPantryDeductions(pantryItems, impacts);
-        const newlyLow = updatedPantry.filter(p => {
-          const status = getStockStatus(p);
-          const impact = impacts.find(imp => imp.matchedItem?.id === p.id);
-          return impact && impact.deductQuantity > 0 && (status === "low_stock" || status === "depleted");
-        });
+        try {
+          const impacts = getRecipePantryImpact(recipe.ingredients, pantryItems, recipe.pantryDeductions);
+          const updatedPantry = applyPantryDeductions(pantryItems, impacts);
+          const newlyLow = updatedPantry.filter(p => {
+            const status = getStockStatus(p);
+            const impact = impacts.find(imp => imp.matchedItem?.id === p.id);
+            return impact && impact.deductQuantity > 0 && (status === "low_stock" || status === "depleted");
+          });
 
-        await savePantryItems(currentUser.uid, updatedPantry);
-        setPantryItems(updatedPantry.filter(i => i.quantity > 0));
-        const deductedCount = impacts.filter(i => i.matchedItem && i.deductQuantity > 0).length;
-        if (deductedCount > 0) {
-          deductedSummary = ` • Deducted ${deductedCount} item${deductedCount > 1 ? "s" : ""}`;
-        }
-        if (newlyLow.length > 0) {
-          setRestockAlertItems(
-            newlyLow.map(p => ({
-              id: p.id,
-              name: p.name,
-              quantity: p.quantity,
-              unit: p.unit,
-              category: String(p.category),
-              status: getStockStatus(p),
-            }))
-          );
-          setAddedToGroceries(false);
+          await savePantryItems(currentUser.uid, updatedPantry);
+          setPantryItems(updatedPantry.filter(i => i.quantity > 0));
+          const deductedCount = impacts.filter(i => i.matchedItem && i.deductQuantity > 0).length;
+          if (deductedCount > 0) {
+            deductedSummary = ` • Deducted ${deductedCount} item${deductedCount > 1 ? "s" : ""}`;
+          }
+          if (newlyLow.length > 0) {
+            setRestockAlertItems(
+              newlyLow.map(p => ({
+                id: p.id,
+                name: p.name,
+                quantity: p.quantity,
+                unit: p.unit,
+                category: String(p.category),
+                status: getStockStatus(p),
+              }))
+            );
+            setAddedToGroceries(false);
+          }
+        } catch (pantryErr) {
+          console.error("Failed auto-deducting pantry:", pantryErr);
         }
       }
 

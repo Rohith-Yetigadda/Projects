@@ -29,13 +29,18 @@ function calcTargets(profile: any) {
   };
 }
 
-const mealLabels: Record<string, string> = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner" };
+const mealLabels: Record<string, string> = {
+  breakfast: "Breakfast",
+  lunch: "Lunch",
+  dinner: "Dinner",
+  snacks: "Snacks",
+};
 
 export default function Home() {
   const { userProfile, currentUser } = useAuth();
   const navigate = useNavigate();
   const firstName = userProfile?.name?.split(" ")[0] || "User";
-  const targets = calcTargets(userProfile);
+  const targets = useMemo(() => calcTargets(userProfile), [userProfile]);
 
   const today = getLocalDateStr();
   const dayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
@@ -154,7 +159,7 @@ export default function Home() {
   // Dynamic Compass AI Guidance Ingestion
   useEffect(() => {
     if (!currentUser || loading) return;
-    const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}_${userProfile?.diet || "any"}`;
+    const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}_${userProfile?.diet || "any"}_${userProfile?.goal || "maintain"}_${currentMealItems.length}_${pantrySummary.length}_${JSON.stringify(targets)}`;
     let isMounted = true;
 
     Promise.resolve().then(() => {
@@ -215,7 +220,7 @@ export default function Home() {
     });
 
     return () => { isMounted = false; };
-  }, [currentUser, today, currentMeal, currentMealItems, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary, remaining]);
+  }, [currentUser, today, currentMeal, currentMealItems, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary, remaining, targets]);
 
   // Quick 1-tap combo log
   const handleLogSuggestedCombo = async () => {
@@ -236,14 +241,11 @@ export default function Home() {
       const updatedMeal = [...(todayLog[currentMeal] || []), ...newEntries];
       const saved = await saveDailyLog(currentUser.uid, today, {
         ...todayLog,
-        [currentMeal]: updatedMeal,
         breakfast: todayLog.breakfast || [],
         lunch: todayLog.lunch || [],
         dinner: todayLog.dinner || [],
         snacks: todayLog.snacks || [],
-        ...(currentMeal === "breakfast" ? { breakfast: updatedMeal } : {}),
-        ...(currentMeal === "lunch" ? { lunch: updatedMeal } : {}),
-        ...(currentMeal === "dinner" ? { dinner: updatedMeal } : {}),
+        [currentMeal]: updatedMeal,
       });
       setTodayLog(saved);
       setComboLogged(true);

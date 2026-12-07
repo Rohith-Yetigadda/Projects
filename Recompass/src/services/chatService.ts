@@ -107,7 +107,7 @@ export async function createOrTouchChatSession(
 
   await setDoc(
     doc(db, "users", uid, "compass_sessions", sessionId),
-    { updatedAt: serverTimestamp() },
+    { title, updatedAt: serverTimestamp() },
     { merge: true }
   );
   return { sessionId, isNew: false, session: { id: sessionId, title, updatedAt: new Date() } };
@@ -190,17 +190,24 @@ export async function buildCompassContextPrompt(
 
   const pantryStr =
     pantryItems.length > 0
-      ? pantryItems.map(p => `${p.name}: ${p.quantity} ${p.unit} (${p.category})`).join(", ")
+      ? pantryItems
+          .slice(0, 60)
+          .map(p => `${p.name}: ${p.quantity} ${p.unit} (${p.category})`)
+          .join(", ")
       : "No items currently logged in pantry.";
 
   const grocStr =
     grocItems.length > 0
-      ? grocItems.map(g => `${g.name} (${g.category})${g.purchased ? " [Purchased]" : ""}`).join(", ")
+      ? grocItems
+          .slice(0, 60)
+          .map(g => `${g.name} (${g.category})${g.purchased ? " [Purchased]" : ""}`)
+          .join(", ")
       : "No grocery items currently on list.";
 
   const staplesStr =
     staplesList.length > 0
       ? staplesList
+          .slice(0, 30)
           .map(s => `${s.name} (${s.mealType}): ${s.calories} kcal, P:${s.protein}g, C:${s.carbs}g, F:${s.fats}g`)
           .join("; ")
       : "No custom staples saved.";
@@ -223,7 +230,7 @@ Totals Today: ${JSON.stringify(logData.totals || { calories: 0, protein: 0, carb
 `
     : "Nothing logged yet today.";
 
-  return `You are Compass, the omniscient and authoritative full-stack AI agent for Recompass. You have full system-level CRUD access across EVERY store in this app:
+  const rawPromptPrefix = `You are Compass, the omniscient and authoritative full-stack AI agent for Recompass. You have full system-level CRUD access across EVERY store in this app:
 1. DAILY LOGS: What they ate today or on past dates.
 2. STAPLES: Reusable custom meals & recipes saved forever.
 3. MESS MENU: The weekly mess dining schedule.
@@ -268,7 +275,7 @@ SUPPORTED ACTIONS:
 - "LOG_DATE_MEAL": Log food to a specific past/future date (data: { date: "YYYY-MM-DD", mealType: string, foodName: string, quantity: string, calories: number, protein: number, carbs: number, fats: number })
 - "REMOVE_DATE_MEAL": Remove food from a date (data: { date: "YYYY-MM-DD", mealType: string, foodName: string })
 - "CLEAR_DATE_LOGS": Wipe food logs for a date (data: { date: "YYYY-MM-DD" })
-- "ADD_STAPLE": Save reusable recurring meal/shake (data: { name: string, recipe: string, mealType?: "breakfast"|"lunch"|"dinner"|"snacks"|"any", calories: number, protein: number, carbs: number, fats: number })
+- "ADD_STAPLE": Save reusable recurring meal/shake (data: { name: string, recipe: string, portionSize?: string, mealType?: "breakfast"|"lunch"|"dinner"|"snacks"|"any", calories: number, protein: number, carbs: number, fats: number })
 - "REMOVE_STAPLE": Delete a staple recipe (data: { name: string })
 - "LOG_STAPLE": 1-tap log an existing staple to today (data: { stapleName: string, mealType: string })
 - "ADD_PANTRY": Restock kitchen (data: { name: string, quantity: number, unit?: string, category?: "Protein"|"Dairy"|"Produce"|"Snacks"|"Supplements"|"Grains"|"Spices"|"Oils"|"Spreads"|"Other" })
@@ -290,7 +297,7 @@ SUPPORTED ACTIONS:
 - "UPDATE_WEIGHT": Log bodyweight (data: { weight: number })
 - "UPDATE_TARGETS": Override daily calorie/macro goals (data: { calories: number, protein: number, carbs: number, fats: number })
 - "RESET_TARGETS": Reset overrides back to automatic calculation (data: {})
-- "UPDATE_PROFILE": Update vitals (data: { age?: number, height?: number, name?: string })
+- "UPDATE_PROFILE": Update vitals (data: { age?: number, height?: number, name?: string, gender?: string, activity?: string, diet?: string })
 
 Instructions:
 1. Always calculate accurate macros using your nutritional intelligence. Never use fake placeholders.
@@ -299,6 +306,9 @@ Instructions:
 4. If an image is attached, inspect it:
    - If it contains a food plate, meal, snack, or drink: compare the visible items against TODAY'S MESS MENU above, clearly distinguish items matching the mess menu (using exact mess menu names) from off-menu/external items, estimate portion macros accurately, and log them if requested.
    - If it contains NO food/drink (selfie, room, objects, pets, documents): politely explain that no food was detected and ask for a picture of their meal.`;
+
+  const promptText = rawPromptPrefix.length > 18500 ? rawPromptPrefix.slice(0, 18500) : rawPromptPrefix;
+  return promptText;
 }
 
 export async function sendCompassChat(params: {
@@ -324,6 +334,9 @@ export async function sendCompassChat(params: {
     if (store === "menu") {
       clearCachedData("saved_mess_menu");
       clearCachedData("weekly_menu_all");
+      for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]) {
+        clearCachedData("weekly_menu_" + day);
+      }
     }
   }
   for (const d of data.touchedDates || []) {

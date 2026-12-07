@@ -73,7 +73,15 @@ export async function recordWeightCheckin(
     setDoc(doc(db, "users", uid, "profile", "main"), { weight: rounded }, { merge: true }),
   ]);
 
-  setCachedData("weight_history_v1", updated);
+  const formattedForCache = updated.slice(-14).map(w => ({
+    date: w.date,
+    label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+    }),
+    weight: w.weight,
+  }));
+  setCachedData("weight_history_v1", formattedForCache);
   clearCachedData("progress_7_days_v2");
   return updated;
 }

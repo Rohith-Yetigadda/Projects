@@ -1,5 +1,5 @@
 import { collection, doc, getDocs, limit, orderBy, query, setDoc } from "firebase/firestore";
-import { getCachedData, clearCachedData, setCachedData } from "@/lib/dataCache";
+import { clearCachedData, setCachedData } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import type { MealPlan, SavedMenu } from "@/types/menu";
 import { getDemoState, isDemoUserId, setDemoMenuData } from "./demoStore";
@@ -9,8 +9,6 @@ export async function getLatestSavedMenu(uid: string): Promise<SavedMenu | null>
   if (isDemoUserId(uid)) {
     return structuredClone(getDemoState().menus[0] || null);
   }
-  const cached = getCachedData<SavedMenu>("saved_mess_menu");
-  if (cached) return cached;
 
   const snap = await getDocs(
     query(collection(db, "users", uid, "menus"), orderBy("uploadedAt", "desc"), limit(1))
@@ -27,11 +25,6 @@ export async function getWeeklyMealForDay(
   uid: string,
   dayName: string
 ): Promise<MealPlan | null> {
-  if (!isDemoUserId(uid)) {
-    const dayCache = getCachedData<MealPlan>("weekly_menu_" + dayName);
-    if (dayCache) return dayCache;
-  }
-
   const latest = await getLatestSavedMenu(uid);
   if (!latest?.extractedData?.length) return null;
 

@@ -13,7 +13,7 @@ import {
 } from "../data/demoData.ts";
 import { fastClassifyFood } from "../lib/foodClassifier.ts";
 import { getLocalDateStr } from "../lib/dateUtils.ts";
-import { inferFoodPortionDefaults } from "../lib/portionClassifier.ts";
+import { inferFoodPortionDefaults, parseQuantityMultiplier } from "../lib/portionClassifier.ts";
 import type { ChatMessage, ChatSession } from "../types/chat.ts";
 import type { MealPlan, SavedMenu } from "../types/menu.ts";
 import type { DayLog, StapleMeal, UserProfile, WeightEntry } from "../types/nutrition.ts";
@@ -111,6 +111,47 @@ export function setDemoMenuData(extractedData: MealPlan[]): void {
   }
 }
 
+function buildDemoFoodMacros(foodName: string, quantityStr = "") {
+  const lower = foodName.toLowerCase();
+  const mult = quantityStr ? parseQuantityMultiplier(quantityStr, foodName) : 1;
+  let base = { calories: 185, protein: 7.5, carbs: 24, fats: 6.2 };
+
+  if (/\b(egg|eggs|omelette)\b/.test(lower)) {
+    base = { calories: 78, protein: 6.3, carbs: 0.6, fats: 5.3 };
+  } else if (/\b(whey|protein)\b/.test(lower)) {
+    base = { calories: 120, protein: 24, carbs: 3, fats: 1.5 };
+  } else if (/\b(paneer|chicken|soya|tofu|fish)\b/.test(lower)) {
+    base = { calories: 255, protein: 18, carbs: 9, fats: 15.5 };
+  } else if (/\b(dal|sambar|rajma|chole|kadhi)\b/.test(lower)) {
+    base = { calories: 135, protein: 7.2, carbs: 19, fats: 3.4 };
+  } else if (/\b(rice|biryani|pulao|khichdi)\b/.test(lower)) {
+    base = { calories: 205, protein: 4.5, carbs: 42, fats: 2.1 };
+  } else if (/\b(roti|chapati|phulka)\b/.test(lower)) {
+    base = { calories: 95, protein: 3.1, carbs: 18.5, fats: 1.2 };
+  } else if (/\b(paratha|naan|puri)\b/.test(lower)) {
+    base = { calories: 225, protein: 5.2, carbs: 30, fats: 9.2 };
+  } else if (/\b(milk|curd|dahi|yogurt|lassi)\b/.test(lower)) {
+    base = { calories: 145, protein: 7.5, carbs: 11.5, fats: 7.5 };
+  } else if (/\b(tea|chai|coffee)\b/.test(lower)) {
+    base = { calories: 65, protein: 1.8, carbs: 9.5, fats: 2.2 };
+  } else if (/\b(oats|poha|upma|muesli)\b/.test(lower)) {
+    base = { calories: 215, protein: 6.8, carbs: 36, fats: 4.8 };
+  } else if (/\b(banana|apple|fruit|watermelon|papaya)\b/.test(lower)) {
+    base = { calories: 95, protein: 1.1, carbs: 24, fats: 0.3 };
+  } else if (/\b(peanut butter|ghee|butter)\b/.test(lower)) {
+    base = { calories: 96, protein: 3.8, carbs: 3.1, fats: 8.1 };
+  } else if (/\b(gulab jamun|rasgulla|ladoo|jalebi|sweet)\b/.test(lower)) {
+    base = { calories: 175, protein: 2.5, carbs: 29, fats: 5.5 };
+  }
+
+  return {
+    calories: Math.max(10, Math.round(base.calories * mult)),
+    protein: Math.round(base.protein * mult * 10) / 10,
+    carbs: Math.round(base.carbs * mult * 10) / 10,
+    fats: Math.round(base.fats * mult * 10) / 10,
+  };
+}
+
 /**
  * Simulates /api/compass responses deterministically in Demo Mode so visitors
  * can explore all workflows offline without Firebase Auth or consuming Gemini quota.
@@ -136,13 +177,18 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
     }
 
     case "estimate_macros": {
-      const name = String(payload?.foodName || "CUSTOM MEAL").trim().toUpperCase();
-      return { name, calories: 220, protein: 12, carbs: 24, fats: 8 };
+      const raw = String(payload?.foodName || "CUSTOM MEAL").trim();
+      const macros = buildDemoFoodMacros(raw, raw);
+      return { name: raw.toUpperCase(), ...macros };
     }
 
     case "classify_food_portion": {
       const name = String(payload?.foodName || "Dish");
-      return inferFoodPortionDefaults(name);
+      const profile = inferFoodPortionDefaults(name);
+      return {
+        ...profile,
+        estimatedMacros: buildDemoFoodMacros(name, profile.defaultQuantity),
+      };
     }
 
     case "batch_classify_food_portions": {
@@ -154,7 +200,7 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
           category: d.category,
           defaultQuantity: d.defaultQuantity,
           presets: d.presets,
-          estimatedMacros: d.estimatedMacros,
+          estimatedMacros: buildDemoFoodMacros(f, d.defaultQuantity),
         };
       }
       return out;
@@ -210,7 +256,19 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
 
     case "chat": {
       const msg = String(payload?.message || "").toLowerCase();
-      if (msg.includes("log") || msg.includes("egg")) {
+      const hasImages = Array.isArray(payload?.images) && payload.images.length > 0;
+      const wantsEggLog = /\b(log|add|ate|had)\b/.test(msg) && !/\bwhat\b|\bcheck\b|\bhow\b|\bshow\b/.test(msg);
+
+      if (hasImages) {
+        return {
+          text: "Looking at your meal photo in **Demo Mode**: I matched **Dal Tadka** & **Chapati** against today's mess counter (~410 kcal, 16g protein). Sign up free for live Gemini Vision tray recognition!",
+          actions: [],
+          touchedStores: [],
+          touchedDates: [],
+        };
+      }
+
+      if (wantsEggLog) {
         const today = getLocalDateStr();
         const existing = demoState.logs[today] || { date: today, breakfast: [], lunch: [], dinner: [], snacks: [], totals: { calories: 0, protein: 0, carbs: 0, fats: 0 } };
         const entry = {
@@ -255,8 +313,36 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
           touchedDates: [today],
         };
       }
+
+      if (msg.includes("protein")) {
+        return {
+          text: "In this sample sandbox you're at roughly **79g / 143g protein** so far—pair dinner's **Paneer Butter Masala** with a quick **Whey & Oats Shake** (or 2 boiled eggs) from your Pantry to cross 135g cleanly.",
+          actions: [],
+          touchedStores: [],
+          touchedDates: [],
+        };
+      }
+
+      if (msg.includes("dinner") || msg.includes("healthiest")) {
+        return {
+          text: "For today's dinner counter, skip extra butter oil on the naan/rice and prioritize **2 chapatis + Paneer Butter Masala + Dal Fry + Green Salad** (~520 kcal, ~26g protein).",
+          actions: [],
+          touchedStores: [],
+          touchedDates: [],
+        };
+      }
+
+      if (msg.includes("gulab jamun") || msg.includes("calorie")) {
+        return {
+          text: "Yes! **1 piece of Gulab Jamun** is roughly **175 kcal** (29g C / 5.5g F). With ~1,140 kcal left in today's sample budget, it fits easily—just swap 1 ladle of rice at dinner to stay crisp on fat-loss macros.",
+          actions: [],
+          touchedStores: [],
+          touchedDates: [],
+        };
+      }
+
       return {
-        text: "You're exploring **Compass AI Demo Mode**! In your live signed-in account, I read your full weekly mess menu, pantry stock, and daily logs, then execute real Firestore actions (`LOG_MEAL`, `ADD_PANTRY`, `TRANSFER_GROCERIES_TO_PANTRY`, goal updates) via verified Firebase tokens.\n\nTry typing *\"Log 2 boiled eggs\"* here to test an interactive demo action, or sign up free to connect live Gemini AI!",
+        text: "You're exploring **Compass AI Demo Mode**! In your signed-in account, live Gemini AI reads your weekly mess menu, pantry stock, and daily logs, then executes verified server actions (`LOG_MEAL`, `ADD_PANTRY`, `TRANSFER_GROCERIES_TO_PANTRY`, goal updates).\n\nTry typing *\"Log 2 boiled eggs\"* here to test a demo action card, or sign up free anytime!",
         actions: [],
         touchedStores: [],
         touchedDates: [],

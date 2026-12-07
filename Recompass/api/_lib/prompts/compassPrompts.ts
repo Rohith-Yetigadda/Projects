@@ -132,7 +132,7 @@ RULES:
 - quantity: ${
     params.inferRealisticStock
       ? `Extract explicit number if present; otherwise infer a standard retail stock pack size (e.g. Oats 500 g, Eggs 6 pcs, Milk 500 ml, Bread 1 packs, Peanut Butter 350 g, Paneer 200 g, Bananas 6 pcs, Spices 100 g, Oil 500 ml).`
-      : `Numeric quantity from input, fallback ${params.fallbackQty || 1}.`
+      : `Numeric quantity from input, fallback ${params.fallbackQty ?? 1}.`
   }
 - Never use "jar", "bottle", or uppercase "L".`;
 }

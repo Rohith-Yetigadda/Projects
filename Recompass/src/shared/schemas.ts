@@ -69,10 +69,14 @@ export const ClassifyFoodPortionPayloadSchema = z.object({
   foodName: SafeText(200),
 });
 
-export const BatchClassifyPortionsPayloadSchema = z.object({
-  foods: z.array(SafeText(160)).min(1).max(80).optional(),
-  foodName: SafeText(160).optional(),
-});
+export const BatchClassifyPortionsPayloadSchema = z
+  .object({
+    foods: z.array(SafeText(160)).min(1).max(80).optional(),
+    foodName: SafeText(160).optional(),
+  })
+  .refine(d => (Array.isArray(d.foods) && d.foods.length > 0) || Boolean(d.foodName), {
+    message: "Provide at least one food item to classify",
+  });
 
 export const GetDailyGuidancePayloadSchema = z.object({
   currentMeal: z.enum(["breakfast", "lunch", "dinner", "snacks"]).optional().default("lunch"),
@@ -90,26 +94,33 @@ export const GetDailyGuidancePayloadSchema = z.object({
   pantryItems: z.array(z.string().max(160)).max(60).optional().default([]),
 });
 
-export const GenerateRecipesPayloadSchema = z.object({
-  ingredients: z.array(z.string().max(120)).max(80).optional(),
-  pantryItems: z
-    .array(
-      z.object({
-        id: z.string().max(120).optional(),
-        name: SafeText(120),
-        quantity: z.number().min(0).max(100_000),
-        unit: z.string().max(40),
-        category: z.string().max(40).optional(),
-      })
-    )
-    .max(80)
-    .optional(),
-  goal: z.string().max(100).optional(),
-  diet: z.string().max(60).optional(),
-  method: z.string().max(100).optional(),
-  methods: z.array(z.string().max(100)).max(20).optional(),
-  skillLevel: z.string().max(40).optional(),
-});
+export const GenerateRecipesPayloadSchema = z
+  .object({
+    ingredients: z.array(z.string().max(120)).max(80).optional(),
+    pantryItems: z
+      .array(
+        z.object({
+          id: z.string().max(120).optional(),
+          name: SafeText(120),
+          quantity: z.number().min(0).max(100_000),
+          unit: z.string().max(40),
+          category: z.string().max(40).optional(),
+        })
+      )
+      .max(80)
+      .optional(),
+    goal: z.string().max(100).optional(),
+    diet: z.string().max(60).optional(),
+    method: z.string().max(100).optional(),
+    methods: z.array(z.string().max(100)).max(20).optional(),
+    skillLevel: z.string().max(40).optional(),
+  })
+  .refine(
+    d =>
+      (Array.isArray(d.pantryItems) && d.pantryItems.length > 0) ||
+      (Array.isArray(d.ingredients) && d.ingredients.length > 0),
+    { message: "Provide pantryItems or ingredients to generate recipes" }
+  );
 
 export const AnalyzePlatePayloadSchema = z.object({
   image: z.string().min(1).max(8_000_000),

@@ -105,6 +105,12 @@ export async function executeCompassAction(
             type: "document",
             data: f.base64,
             mime_type: "application/pdf",
+            processing: {
+              type: "static",
+              page_options: {
+                content_layers: ["page_image"],
+              },
+            },
             resolution: "medium",
           });
         } else {
@@ -284,7 +290,10 @@ export async function executeCompassAction(
   try {
     responseData = parseJsonResponse(responseText);
   } catch {
-    return { status: 200, body: { text: responseText, parseError: true, raw: responseText } };
+    return {
+      status: 502,
+      body: { error: "Gemini returned malformed structured output. Please try again.", raw: responseText },
+    };
   }
 
   if (action === "generate_recipes") {
@@ -293,16 +302,29 @@ export async function executeCompassAction(
   }
 
   if (action === "batch_classify_food_portions") {
+    const requestedFoods =
+      Array.isArray(payload.foods) && payload.foods.length > 0
+        ? payload.foods
+        : payload.foodName
+        ? [payload.foodName]
+        : [];
     const map: Record<string, any> = {};
     const itemsArr: any[] = Array.isArray(responseData?.items) ? responseData.items : [];
     for (const item of itemsArr) {
       if (item?.cleanName) {
-        map[item.cleanName] = {
+        const normalizedProfile = {
           category: item.category,
           defaultQuantity: item.defaultQuantity,
           presets: item.presets,
           estimatedMacros: item.estimatedMacros,
         };
+        map[item.cleanName] = normalizedProfile;
+        const matchedOrig = requestedFoods.find(
+          f => f.toLowerCase().trim() === String(item.cleanName).toLowerCase().trim()
+        );
+        if (matchedOrig) {
+          map[matchedOrig] = normalizedProfile;
+        }
       }
     }
     return { status: 200, body: map };
@@ -326,6 +348,7 @@ export async function executeCompassAction(
 
   if (action === "estimate_macros" && responseData?.macronutrients && typeof responseData.macronutrients === "object") {
     const m = responseData.macronutrients;
+    responseData.calories = m.calories ?? m.energy_kcal ?? responseData.calories;
     responseData.protein = m.protein_g ?? m.protein ?? responseData.protein;
     responseData.carbs = m.carbohydrates_g ?? m.carbs ?? responseData.carbs;
     responseData.fats = m.total_fat_g ?? m.fat_g ?? m.fat ?? m.fats ?? responseData.fats;

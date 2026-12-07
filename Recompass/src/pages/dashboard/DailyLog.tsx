@@ -16,7 +16,12 @@ import { useAuth } from "@/hooks/useAuth";
 import { useDailyLog } from "@/hooks/useDailyLog";
 import { useStaples } from "@/hooks/useStaples";
 import { useWeeklyMenu } from "@/hooks/useWeeklyMenu";
-import { getCurrentUpcomingMeal, parseLocalDateStr, shiftLocalDateStr } from "@/lib/dateUtils";
+import {
+  getCurrentUpcomingMeal,
+  getLocalDateStr,
+  parseLocalDateStr,
+  shiftLocalDateStr,
+} from "@/lib/dateUtils";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { cleanFoodName } from "@/lib/portionClassifier";
 import { EditLogItemModal } from "@/components/daily-log/EditLogItemModal";
@@ -53,7 +58,7 @@ export default function DailyLog() {
 
   const handleDateParamChange = useCallback(
     (nextDate: string) => {
-      const todayNow = new Date().toISOString().split("T")[0];
+      const todayNow = getLocalDateStr();
       const nextParams = new URLSearchParams(searchParams);
       if (nextDate === todayNow) nextParams.delete("date");
       else nextParams.set("date", nextDate);
@@ -109,8 +114,33 @@ export default function DailyLog() {
     item: MacroEntry;
   } | null>(null);
   const [stapleToDelete, setStapleToDelete] = useState<StapleMeal | null>(null);
-  const [activeMealFilter, setActiveMealFilter] = useState<MealType | "all">(() =>
-    mealParam && ["breakfast", "lunch", "dinner", "snacks"].includes(mealParam) ? mealParam : "all"
+  const [mealFilterOverride, setMealFilterOverride] = useState<{
+    param: string | null;
+    value: MealType | "all";
+  } | null>(null);
+  const [expandedEmptyMeals, setExpandedEmptyMeals] = useState<Partial<Record<MealType, boolean>>>({});
+
+  const defaultMealFilter: MealType | "all" =
+    mealParam && ["breakfast", "lunch", "dinner", "snacks"].includes(mealParam) ? mealParam : "all";
+  const activeMealFilter =
+    mealFilterOverride && mealFilterOverride.param === mealParam
+      ? mealFilterOverride.value
+      : defaultMealFilter;
+  const setActiveMealFilter = useCallback(
+    (next: MealType | "all") => {
+      setMealFilterOverride({ param: mealParam, value: next });
+    },
+    [mealParam]
+  );
+
+  const handleSelectDate = useCallback(
+    (nextDate: string) => {
+      setPicker(null);
+      setEditingEntry(null);
+      setEntryToDelete(null);
+      selectDate(nextDate);
+    },
+    [selectDate]
   );
 
   const upcomingMeal = useMemo(() => getCurrentUpcomingMeal(), []);
@@ -225,13 +255,16 @@ export default function DailyLog() {
         <EditLogItemModal
           item={editingEntry.item}
           mealType={editingEntry.mealType}
-          onSave={async updated => {
-            await updateItem(editingEntry.mealType, updated);
+          onSave={updated => {
+            const targetMeal = editingEntry.mealType;
             setEditingEntry(null);
+            updateItem(targetMeal, updated).catch(console.error);
           }}
-          onDelete={async () => {
-            await removeItem(editingEntry.mealType, editingEntry.item.id);
+          onDelete={() => {
+            const targetMeal = editingEntry.mealType;
+            const targetId = editingEntry.item.id;
             setEditingEntry(null);
+            removeItem(targetMeal, targetId).catch(console.error);
           }}
           onCancel={() => setEditingEntry(null)}
         />
@@ -328,7 +361,7 @@ export default function DailyLog() {
       >
         <button
           type="button"
-          onClick={() => selectDate(shiftLocalDateStr(selectedDate, -1))}
+          onClick={() => handleSelectDate(shiftLocalDateStr(selectedDate, -1))}
           aria-label="Previous day"
           className="w-9 h-9 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] flex items-center justify-center text-white/70 hover:text-white active:scale-95 transition-all shrink-0 cursor-pointer"
         >
@@ -359,7 +392,7 @@ export default function DailyLog() {
             max={today}
             value={selectedDate}
             onChange={e => {
-              if (e.target.value) selectDate(e.target.value);
+              if (e.target.value) handleSelectDate(e.target.value);
             }}
             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
           />
@@ -369,7 +402,7 @@ export default function DailyLog() {
           {!isViewingToday && (
             <button
               type="button"
-              onClick={() => selectDate(today)}
+              onClick={() => handleSelectDate(today)}
               className="h-9 px-2.5 sm:px-3 rounded-xl bg-white text-black text-[11px] font-bold hover:bg-white/90 active:scale-95 transition-all shrink-0 cursor-pointer"
             >
               Today
@@ -377,7 +410,7 @@ export default function DailyLog() {
           )}
           <button
             type="button"
-            onClick={() => selectDate(shiftLocalDateStr(selectedDate, 1))}
+            onClick={() => handleSelectDate(shiftLocalDateStr(selectedDate, 1))}
             disabled={isViewingToday}
             aria-label="Next day"
             className="w-9 h-9 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.06] flex items-center justify-center text-white/70 hover:text-white disabled:opacity-25 disabled:pointer-events-none active:scale-95 transition-all shrink-0 cursor-pointer"
@@ -497,6 +530,13 @@ export default function DailyLog() {
             quickChips={quickChips}
             activeMealFilter={activeMealFilter}
             upcomingMeal={upcomingMeal}
+            expandedEmpty={Boolean(expandedEmptyMeals[meta.key])}
+            onExpandEmpty={() =>
+              setExpandedEmptyMeals(prev => ({ ...prev, [meta.key]: true }))
+            }
+            onCollapseEmpty={() =>
+              setExpandedEmptyMeals(prev => ({ ...prev, [meta.key]: false }))
+            }
             estimating={estimating}
             analyzing={analyzing}
             dateLoading={dateLoading}
@@ -542,10 +582,11 @@ export default function DailyLog() {
         cancelLabel="Keep"
         variant="danger"
         icon="warning"
-        onConfirm={async () => {
+        onConfirm={() => {
           if (entryToDelete) {
-            await removeItem(entryToDelete.mealType, entryToDelete.item.id);
+            const target = entryToDelete;
             setEntryToDelete(null);
+            removeItem(target.mealType, target.item.id).catch(console.error);
           }
         }}
         onCancel={() => setEntryToDelete(null)}
@@ -561,10 +602,11 @@ export default function DailyLog() {
         cancelLabel="Keep"
         variant="danger"
         icon="warning"
-        onConfirm={async () => {
+        onConfirm={() => {
           if (stapleToDelete) {
-            await handleDeleteStaple(stapleToDelete.id);
+            const targetId = stapleToDelete.id;
             setStapleToDelete(null);
+            handleDeleteStaple(targetId).catch(console.error);
           }
         }}
         onCancel={() => setStapleToDelete(null)}

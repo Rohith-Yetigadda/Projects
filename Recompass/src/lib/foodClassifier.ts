@@ -25,7 +25,7 @@ export function fastClassifyFood(
   if (cached) {
     return {
       ...cached,
-      quantity: fallbackQty || cached.quantity,
+      quantity: fallbackQty !== 1 ? fallbackQty : cached.quantity,
       unit: defaultUnit !== "pcs" ? defaultUnit : cached.unit,
     };
   }

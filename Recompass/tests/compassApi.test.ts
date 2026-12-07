@@ -226,4 +226,84 @@ describe("POST /api/compass", () => {
     expect(blocked.statusCode).toBe(429);
     expect(Number(blocked.headers["Retry-After"])).toBeGreaterThanOrEqual(1);
   });
+
+  it("fails over when a candidate returns malformed JSON and refuses destructive empty REMOVE_STAPLE", async () => {
+    const store = new Map<string, Record<string, any>>();
+    store.set("staples/current", {
+      items: [{ id: "st_1", name: "Oats Shake" }],
+    });
+    store.set("profile/main", {
+      goal: "maintain",
+      targetOverrides: { enabled: true, calories: 2350, protein: 165, carbs: 240, fats: 70 },
+    });
+
+    const mockDb: ServerDbAdapter = {
+      async getUserDoc(_ctx, subPath) {
+        return store.get(subPath) || null;
+      },
+      async setUserDoc(_ctx, subPath, data, options) {
+        const prev = options?.merge ? store.get(subPath) || {} : {};
+        store.set(subPath, { ...prev, ...data });
+      },
+      async getLatestMenu() {
+        return null;
+      },
+    };
+    __setServerDbAdapterForTests(mockDb);
+
+    let jsonAttempts = 0;
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async (params: any) => {
+          if (params?.response_format) {
+            jsonAttempts += 1;
+            if (jsonAttempts === 1) {
+              return { output_text: "not valid json" } as any;
+            }
+            return { output_text: '{"name":"BANANA","calories":105,"protein":1.3,"carbs":27,"fats":0.4}' } as any;
+          }
+          return {
+            output_text:
+              'Updated!\r\n```command\r\n{"action":"REMOVE_STAPLE","data":{"name":""}}\r\n```\r\n```command\r\n{"action":"UPDATE_GOAL","data":{"goal":"recomp"}}\r\n```',
+          } as any;
+        },
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    const macroRes = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.2.0.1" },
+        body: { action: "estimate_macros", payload: { foodName: "1 Banana" } },
+      },
+      macroRes.res
+    );
+    expect(macroRes.statusCode).toBe(200);
+    expect(macroRes.body.calories).toBe(105);
+    expect(jsonAttempts).toBe(2);
+
+    const chatRes = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.2.0.2" },
+        body: { action: "chat", payload: { message: "Switch goal to recomp", localDate: "2026-12-07" } },
+      },
+      chatRes.res
+    );
+    expect(chatRes.statusCode).toBe(200);
+    expect(store.get("staples/current")?.items).toHaveLength(1);
+    expect(store.get("profile/main")?.goal).toBe("recomp");
+    expect(store.get("profile/main")?.targetOverrides).toEqual({
+      enabled: false,
+      calories: 2350,
+      protein: 165,
+      carbs: 240,
+      fats: 70,
+    });
+  });
 });

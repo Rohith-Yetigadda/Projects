@@ -28,6 +28,7 @@ export const MACRO_ESTIMATE_SCHEMA = {
     fats: { type: "number" },
     error: { type: "string" },
   },
+  required: ["name", "calories", "protein", "carbs", "fats"],
 };
 
 export const PORTION_PROFILE_SCHEMA = {

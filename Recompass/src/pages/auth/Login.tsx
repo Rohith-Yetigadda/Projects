@@ -233,11 +233,12 @@ export default function Login() {
           {/* Interactive Demo Sandbox */}
           <button
             type="button"
+            disabled={loading || googleLoading}
             onClick={() => {
               enterDemoMode();
               navigate("/app");
             }}
-            className="w-full h-10 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 transition-all"
+            className="w-full h-10 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
             <span>Try Sample Demo (No Sign-Up)</span>
