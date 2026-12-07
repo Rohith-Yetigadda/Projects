@@ -41,9 +41,9 @@ const FAST_CANDIDATES: ModelCandidate[] = [
 ];
 
 const REASONING_CANDIDATES: ModelCandidate[] = [
+  { model: "gemini-3.6-flash", thinkingLevel: "low" },
   { model: "gemini-flash-latest", thinkingLevel: "low" },
   { model: "gemini-4-hydrogen", thinkingLevel: "low" },
-  { model: "gemini-3.6-flash", thinkingLevel: "low" },
   { model: "gemini-3.8-flash", thinkingLevel: "low" },
   { model: "gemini-flash-lite-latest", thinkingLevel: "low" },
   { model: "gemini-3.5-flash-lite", thinkingLevel: "low" },
