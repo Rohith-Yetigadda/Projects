@@ -167,6 +167,14 @@ export function ChatMessageList({
         </div>
       ))}
 
+      {!loading && messages.length > 0 && messages[messages.length - 1]?.role === "user" && (
+        <div className="flex justify-start">
+          <div className="max-w-[85%] md:max-w-[75%] px-4 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300">
+            Compass AI did not finish replying to the message above. Check your connection or Gemini API configuration and resend.
+          </div>
+        </div>
+      )}
+
       {loading && (
         <div className="flex justify-start">
           <div className="flex gap-3">

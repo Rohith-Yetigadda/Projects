@@ -257,12 +257,13 @@ export default function CompassChat() {
       if ((result.actions || []).length > 0 && !(result.touchedStores || []).includes("profile")) {
         loadContextData().catch(() => {});
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("[CompassChat] Error:", err);
-      setMessages(prev => [
-        ...prev,
-        { role: "model", text: "Network or server error connecting to Compass AI. Please retry." },
-      ]);
+      const errText =
+        err?.message && !/request failed with status/i.test(String(err.message))
+          ? String(err.message)
+          : "Network or server error connecting to Compass AI. Please retry.";
+      setMessages(prev => [...prev, { role: "model", text: errText }]);
     } finally {
       setLoading(false);
     }

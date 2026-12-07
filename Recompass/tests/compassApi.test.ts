@@ -306,4 +306,35 @@ describe("POST /api/compass", () => {
       fats: 70,
     });
   });
+
+  it("fails fast with 502 on upstream Gemini 401 ACCOUNT_STATE_INVALID errors", async () => {
+    let calls = 0;
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async () => {
+          calls += 1;
+          throw new Error(
+            '401 API error occurred: {"error":{"code":401,"status":"UNAUTHENTICATED","reason":"ACCOUNT_STATE_INVALID"}}'
+          );
+        },
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    const res = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.3.0.1" },
+        body: { action: "estimate_macros", payload: { foodName: "Egg Whites" } },
+      },
+      res.res
+    );
+
+    expect(res.statusCode).toBe(502);
+    expect(res.body.error).toMatch(/AI_API_KEY|service account/i);
+    expect(calls).toBe(1);
+  });
 });

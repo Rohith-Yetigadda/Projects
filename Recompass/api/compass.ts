@@ -1,5 +1,6 @@
 import { AuthError, getClientIp, verifyFirebaseBearerToken } from "./_lib/auth.js";
 import { executeCompassAction } from "./_lib/compassHandlers.js";
+import { GeminiUpstreamAuthError } from "./_lib/geminiClient.js";
 import { checkSlidingWindowLimit } from "./_lib/rateLimit.js";
 import { CompassRequestSchema } from "../src/shared/schemas.js";
 
@@ -62,6 +63,9 @@ export default async function handler(req: any, res: any) {
     return res.status(result.status).json(result.body);
   } catch (error: any) {
     if (error instanceof AuthError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    if (error instanceof GeminiUpstreamAuthError) {
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error("[api/compass] Unhandled error:", error);

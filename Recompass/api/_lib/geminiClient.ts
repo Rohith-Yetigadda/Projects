@@ -2,6 +2,24 @@ import { GoogleGenAI, type Interactions } from "@google/genai";
 import fsSync from "fs";
 import path from "path";
 
+export class GeminiUpstreamAuthError extends Error {
+  statusCode: number;
+  constructor(message: string) {
+    super(message);
+    this.name = "GeminiUpstreamAuthError";
+    this.statusCode = 502;
+  }
+}
+
+function isFatalKeyAuthError(err: any): boolean {
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  if (status === 401 || status === 403) return true;
+  const msg = String(err?.message || err || "");
+  return /\b(401|403|ACCOUNT_STATE_INVALID|API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED)\b/i.test(
+    msg
+  );
+}
+
 export type ModelCandidate = {
   model: string;
   thinkingLevel: "minimal" | "low" | "medium" | "high";
@@ -315,6 +333,11 @@ export async function runInteractionWithFallback(
     try {
       return await tryCandidate(candidate);
     } catch (err: any) {
+      if (isFatalKeyAuthError(err)) {
+        throw new GeminiUpstreamAuthError(
+          "Gemini AI authentication failed: your AI_API_KEY is invalid or its bound Google Cloud service account is disabled/deleted. Generate a fresh API key in Google AI Studio and update AI_API_KEY."
+        );
+      }
       lastErr = err;
       console.warn(`[compass] Model ${candidate.model} (${candidate.thinkingLevel}) error:`, err?.message || err);
     }
@@ -325,6 +348,11 @@ export async function runInteractionWithFallback(
     try {
       return await tryCandidate(candidate);
     } catch (err: any) {
+      if (isFatalKeyAuthError(err)) {
+        throw new GeminiUpstreamAuthError(
+          "Gemini AI authentication failed: your AI_API_KEY is invalid or its bound Google Cloud service account is disabled/deleted. Generate a fresh API key in Google AI Studio and update AI_API_KEY."
+        );
+      }
       lastErr = err;
       console.warn(`[compass] Discovered model ${candidate.model} error:`, err?.message || err);
     }

@@ -86,9 +86,12 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
         if (cancelled) return;
         setIsLoadingProfile(false);
         if (!userModifiedRef.current) {
+          const msg = String(err?.message || "");
           setMacroError(
-            err?.message === "INVALID_FOOD"
+            msg === "INVALID_FOOD"
               ? "Could not recognize this item as food."
+              : msg && !/PORTION_PROFILE_FAILED|MISSING_ESTIMATED_MACROS|Request failed/i.test(msg)
+              ? msg
               : "Failed to estimate macros from Gemini. Tap retry."
           );
         }
