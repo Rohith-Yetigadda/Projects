@@ -32,21 +32,18 @@ export type InteractionInput =
   | string;
 
 const FAST_CANDIDATES: ModelCandidate[] = [
-  { model: "gemini-flash-lite-latest", thinkingLevel: "minimal" },
   { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.1-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.6-flash", thinkingLevel: "minimal" },
-  { model: "gemini-flash-latest", thinkingLevel: "low" },
+  { model: "gemini-3.8-flash", thinkingLevel: "low" },
   { model: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
 
 const REASONING_CANDIDATES: ModelCandidate[] = [
-  { model: "gemini-3.6-flash", thinkingLevel: "low" },
-  { model: "gemini-flash-latest", thinkingLevel: "low" },
-  { model: "gemini-4-hydrogen", thinkingLevel: "low" },
-  { model: "gemini-3.8-flash", thinkingLevel: "low" },
-  { model: "gemini-flash-lite-latest", thinkingLevel: "low" },
   { model: "gemini-3.5-flash-lite", thinkingLevel: "low" },
+  { model: "gemini-3.6-flash", thinkingLevel: "low" },
+  { model: "gemini-3.8-flash", thinkingLevel: "low" },
+  { model: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
 
 const STICKY_TTL_MS = 6 * 60 * 60 * 1000;
