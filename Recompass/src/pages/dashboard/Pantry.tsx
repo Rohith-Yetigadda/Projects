@@ -1,7 +1,5 @@
 import { useState, useEffect } from "react";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { useAuth } from "@/hooks/useAuth";
 import { Link } from "react-router-dom";
 import {
   Package,
@@ -17,113 +15,16 @@ import {
   ChevronUp,
   Check
 } from "lucide-react";
-import { classifyFoodWithAI, fastClassifyFood, migrateFoodCategory, FOOD_CATEGORIES } from "@/lib/geminiClassifier";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
+import { classifyFoodWithAI, fastClassifyFood, FOOD_CATEGORIES } from "@/lib/geminiClassifier";
+import { getCachedData } from "@/lib/dataCache";
+import { getSmartStep, getStockStatus } from "@/lib/pantryHelpers";
+import { isDemoModeActive } from "@/services/demoStore";
+import { addRestockItemsToGroceries } from "@/services/groceriesService";
+import { getPantryItems, savePantryItems } from "@/services/pantryService";
 import { CategoryDropdown } from "@/components/ui/CategoryDropdown";
 import { UnitDropdown } from "@/components/ui/UnitDropdown";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-
-export type PantryItem = {
-  id: string;
-  name: string;
-  category: string;
-  quantity: number;
-  unit: string;
-  lowStockThreshold?: number;
-  updatedAt?: string;
-};
-
-export type StockStatus = "in_stock" | "low_stock" | "depleted";
-
-/**
- * Universal, unit-aware stock status evaluation.
- * Evaluates mathematically by unit context.
- */
-export function getStockStatus(item: PantryItem): StockStatus {
-  const qty = Number(item.quantity) || 0;
-  if (qty <= 0) return "depleted";
-
-  const unit = (item.unit || "").toLowerCase().trim();
-  const category = (item.category || "").toLowerCase().trim();
-
-  // 1. Packaged bulk/containers (jar, jars, bottle, bottles, pack, packs, box, boxes, tub, tubs, can, cans, carton, cartons)
-  // 1 bottle or 1 jar (and partial containers > 0.2) is fully in stock.
-  // 1 bottle or 1 jar must NEVER be marked as low stock! Low stock only when nearly empty (<= 0.2, e.g. <= 20% left of container).
-  const isContainer = [
-    "jar", "jars", "bottle", "bottles", "pack", "packs",
-    "box", "boxes", "tub", "tubs", "can", "cans", "carton", "cartons"
-  ].includes(unit);
-
-  if (isContainer) {
-    if (item.lowStockThreshold !== undefined && item.lowStockThreshold < 1) {
-      return qty <= item.lowStockThreshold ? "low_stock" : "in_stock";
-    }
-    return qty <= 0.2 ? "low_stock" : "in_stock";
-  }
-
-  // If user set an explicit custom threshold on this item:
-  if (item.lowStockThreshold && item.lowStockThreshold > 0) {
-    return qty <= item.lowStockThreshold ? "low_stock" : "in_stock";
-  }
-
-  // 2. Spreads & Condiments (peanut butter, jam, mayo, ketchup):
-  if (category === "spreads") {
-    if (unit === "g") return qty <= 50 ? "low_stock" : "in_stock";
-    if (unit === "tbsp") return qty <= 2 ? "low_stock" : "in_stock";
-    return qty <= 1 ? "low_stock" : "in_stock";
-  }
-
-  // 3. Spices: Indian hostel/dorm spice packets are small 10-15rs sachets (20g-50g)
-  // Low on stock only when nearly finished (<= 15g, or <= 0.015kg)
-  if (category === "spices") {
-    if (unit === "g") {
-      return qty <= 15 ? "low_stock" : "in_stock";
-    }
-    if (unit === "kg") {
-      return qty <= 0.015 ? "low_stock" : "in_stock";
-    }
-    return qty <= 1 ? "low_stock" : "in_stock";
-  }
-
-  // 4. Measured weight/volume: (g, kg, ml, l) for staples
-  if (unit === "g") {
-    return qty <= 50 ? "low_stock" : "in_stock";
-  }
-  if (unit === "kg" || unit === "l") {
-    return qty < 0.2 ? "low_stock" : "in_stock";
-  }
-  if (unit === "ml") {
-    return qty <= 100 ? "low_stock" : "in_stock";
-  }
-
-  // 5. Portions / Scoops / Slices: (scoop, scoops, serving, servings, slice, slices)
-  if (["scoop", "scoops", "serving", "servings", "slice", "slices"].includes(unit)) {
-    return qty <= 2 ? "low_stock" : "in_stock";
-  }
-
-  // 6. Counted individual pieces: (pcs, eggs, bananas, etc.)
-  // Only low when down to the final single piece
-  if (qty <= 1) {
-    return "low_stock";
-  }
-
-  return "in_stock";
-}
-
-/**
- * Smart, unit-aware stepper increment.
- * e.g. 10g for spices, 25g for spreads, 50g for staples, 100ml for liquids, 1 for discrete items.
- */
-export function getSmartStep(unit: string, category?: string): number {
-  const u = (unit || "").toLowerCase().trim();
-  const c = (category || "").toLowerCase().trim();
-  if (c === "spices" && u === "g") return 10;
-  if (c === "spreads" && u === "g") return 25;
-  if (u === "g") return 50;
-  if (u === "ml") return 100;
-  if (u === "kg" || u === "l") return 0.25;
-  return 1;
-}
+import type { PantryItem } from "@/types/pantry";
 
 const CATEGORIES = [
   "All",
@@ -141,7 +42,7 @@ const STARTER_STASH: Omit<PantryItem, "id">[] = [
 
 export default function Pantry() {
   const { currentUser } = useAuth();
-  const cachedItems = getCachedData<PantryItem[]>("pantry_items");
+  const cachedItems = !isDemoModeActive() ? getCachedData<PantryItem[]>("pantry_items") : null;
   const [items, setItems] = useState<PantryItem[]>(cachedItems || []);
   const [loading, setLoading] = useState(!cachedItems);
   const [addingItem, setAddingItem] = useState(false);
@@ -190,41 +91,14 @@ export default function Pantry() {
     setTimeout(() => setNotification(null), 3500);
   };
 
-  // Fetch Pantry from Firestore & Sync Cache
   useEffect(() => {
     if (!currentUser) return;
     let isMounted = true;
     const fetchPantry = async () => {
       try {
-        const snap = await getDoc(doc(db, "users", currentUser.uid, "pantry", "current"));
+        const loaded = await getPantryItems(currentUser.uid);
         if (!isMounted) return;
-        if (snap.exists()) {
-          const loaded: PantryItem[] = snap.data().items || [];
-          let hadMigrations = false;
-          const migrated: PantryItem[] = loaded.map(item => {
-            const newCat = migrateFoodCategory(item.name, item.category);
-            const normUnit = item.unit === "L" ? "l" : item.unit;
-            if (newCat !== item.category || normUnit !== item.unit) {
-              hadMigrations = true;
-              return { ...item, category: newCat, unit: normUnit };
-            }
-            return item;
-          });
-          setItems(migrated);
-          setCachedData("pantry_items", migrated);
-          if (hadMigrations && currentUser) {
-            updateDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-              items: migrated,
-              lastUpdated: new Date().toISOString()
-            }).catch(console.error);
-          }
-        } else {
-          await setDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-            items: [],
-            lastUpdated: new Date().toISOString()
-          });
-          setCachedData("pantry_items", []);
-        }
+        setItems(loaded);
       } catch (err) {
         console.error("Error fetching pantry:", err);
       } finally {
@@ -235,16 +109,11 @@ export default function Pantry() {
     return () => { isMounted = false; };
   }, [currentUser]);
 
-  // Save to Firestore & Cache
   const savePantry = async (newItems: PantryItem[]) => {
     setItems(newItems);
-    setCachedData("pantry_items", newItems);
     if (!currentUser) return;
     try {
-      await updateDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-        items: newItems,
-        lastUpdated: new Date().toISOString()
-      });
+      await savePantryItems(currentUser.uid, newItems);
     } catch (err) {
       console.error("Error saving pantry:", err);
     }
@@ -309,12 +178,8 @@ export default function Pantry() {
                   }
                 : it
             );
-            setCachedData("pantry_items", refined);
             if (currentUser) {
-              updateDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-                items: refined,
-                lastUpdated: new Date().toISOString()
-              }).catch(console.error);
+              savePantryItems(currentUser.uid, refined).catch(console.error);
             }
             return refined;
           });
@@ -369,71 +234,38 @@ export default function Pantry() {
     setItemToDelete(null);
   };
 
-  // Add Item to Groceries
   const handleAddToGroceries = async (item: PantryItem) => {
     if (!currentUser) return;
     try {
-      const snap = await getDoc(doc(db, "users", currentUser.uid, "groceries", "current"));
-      const currentGroceries = snap.exists() ? (snap.data().items || []) : [];
-      
-      const exists = currentGroceries.some(
-        (g: any) => g.name.toLowerCase() === item.name.toLowerCase() && !g.purchased
-      );
-
-      if (exists) {
+      const added = await addRestockItemsToGroceries(currentUser.uid, [
+        { name: item.name, category: item.category },
+      ]);
+      if (added === 0) {
         showNotification(`"${item.name}" is already on your groceries list!`);
-        return;
+      } else {
+        showNotification(`Added "${item.name}" to Groceries!`);
       }
-
-      const newGrocery = {
-        id: Date.now().toString(),
-        name: item.name,
-        category: item.category,
-        purchased: false,
-      };
-
-      await updateDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-        items: [...currentGroceries, newGrocery],
-        lastUpdated: new Date().toISOString()
-      });
-
-      showNotification(`Added "${item.name}" to Groceries!`);
     } catch (err) {
       console.error("Error adding to groceries:", err);
       showNotification("Failed to add to groceries.");
     }
   };
 
-  // Restock All Low Stock to Groceries
   const handleRestockAllLow = async () => {
     if (!currentUser) return;
     const lowStockItems = items.filter(i => getStockStatus(i) !== "in_stock");
     if (lowStockItems.length === 0) return;
 
     try {
-      const snap = await getDoc(doc(db, "users", currentUser.uid, "groceries", "current"));
-      const currentGroceries = snap.exists() ? (snap.data().items || []) : [];
-
-      const toAdd = lowStockItems
-        .filter(item => !currentGroceries.some((g: any) => g.name.toLowerCase() === item.name.toLowerCase() && !g.purchased))
-        .map(item => ({
-          id: (Date.now() + Math.random() * 1000).toString(),
-          name: item.name,
-          category: item.category,
-          purchased: false
-        }));
-
-      if (toAdd.length === 0) {
+      const added = await addRestockItemsToGroceries(
+        currentUser.uid,
+        lowStockItems.map(i => ({ name: i.name, category: i.category }))
+      );
+      if (added === 0) {
         showNotification("All low-stock items are already in your groceries list.");
-        return;
+      } else {
+        showNotification(`Added ${added} low-stock item(s) to Groceries!`);
       }
-
-      await updateDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-        items: [...currentGroceries, ...toAdd],
-        lastUpdated: new Date().toISOString()
-      });
-
-      showNotification(`Added ${toAdd.length} low-stock item(s) to Groceries!`);
     } catch (err) {
       console.error("Error restocking low items:", err);
     }

@@ -1,0 +1,229 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import handler from "../api/compass.ts";
+import { __setTokenVerifierForTests, type VerifiedUser } from "../api/_lib/auth.ts";
+import { __setServerDbAdapterForTests, type ServerDbAdapter } from "../api/_lib/firestoreServer.ts";
+import { __setGenAIClientFactoryForTests } from "../api/_lib/geminiClient.ts";
+import { resetRateLimitsForTests } from "../api/_lib/rateLimit.ts";
+
+function createMockRes() {
+  const headers: Record<string, string> = {};
+  let statusCode = 200;
+  let jsonBody: any = null;
+
+  const res = {
+    setHeader(key: string, value: string) {
+      headers[key] = value;
+      return res;
+    },
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(payload: any) {
+      jsonBody = payload;
+      return res;
+    },
+  };
+
+  return {
+    res,
+    get statusCode() {
+      return statusCode;
+    },
+    get body() {
+      return jsonBody;
+    },
+    headers,
+  };
+}
+
+const TEST_USER: VerifiedUser = {
+  uid: "user_test_123",
+  email: "tester@recompass.dev",
+  idToken: "valid-firebase-id-token",
+  projectId: "recompass-test",
+};
+
+describe("POST /api/compass", () => {
+  const prevApiKey = process.env.AI_API_KEY;
+
+  beforeEach(() => {
+    process.env.AI_API_KEY = "test-gemini-key";
+    resetRateLimitsForTests();
+    __setTokenVerifierForTests(async () => TEST_USER);
+  });
+
+  afterEach(() => {
+    __setTokenVerifierForTests(null);
+    __setGenAIClientFactoryForTests(null);
+    __setServerDbAdapterForTests(null);
+    resetRateLimitsForTests();
+    if (prevApiKey === undefined) {
+      delete process.env.AI_API_KEY;
+    } else {
+      process.env.AI_API_KEY = prevApiKey;
+    }
+  });
+
+  it("rejects non-POST methods with 405 Method Not Allowed", async () => {
+    const mock = createMockRes();
+    await handler({ method: "GET", headers: {} }, mock.res);
+    expect(mock.statusCode).toBe(405);
+    expect(mock.headers.Allow).toBe("POST");
+  });
+
+  it("rejects missing or malformed Authorization header with 401", async () => {
+    const mock = createMockRes();
+    await handler({ method: "POST", headers: {}, body: {} }, mock.res);
+    expect(mock.statusCode).toBe(401);
+    expect(mock.body.error).toMatch(/bearer/i);
+  });
+
+  it("rejects invalid Zod request payloads with 400", async () => {
+    const mock = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token" },
+        body: { action: "estimate_macros", payload: { foodName: "   " } },
+      },
+      mock.res
+    );
+    expect(mock.statusCode).toBe(400);
+    expect(mock.body.error).toBe("Invalid request payload");
+  });
+
+  it("normalizes estimate_macros response from mocked @google/genai client", async () => {
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async () =>
+          ({
+            output_text: JSON.stringify({
+              name: "PANEER BHURJI",
+              calories: 280,
+              macronutrients: {
+                protein_g: 18,
+                carbohydrates_g: 6,
+                total_fat_g: 20,
+              },
+            }),
+          }) as any,
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    const mock = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.0.0.1" },
+        body: {
+          action: "estimate_macros",
+          payload: { foodName: "1 ladle Paneer Bhurji" },
+        },
+      },
+      mock.res
+    );
+
+    expect(mock.statusCode).toBe(200);
+    expect(mock.body.protein).toBe(18);
+    expect(mock.body.carbs).toBe(6);
+    expect(mock.body.fats).toBe(20);
+  });
+
+  it("executes chat LOG_MEAL agent command server-side and returns touched metadata", async () => {
+    const store = new Map<string, Record<string, any>>();
+    const mockDb: ServerDbAdapter = {
+      async getUserDoc(_ctx, subPath) {
+        return store.get(subPath) || null;
+      },
+      async setUserDoc(_ctx, subPath, data, options) {
+        const prev = options?.merge ? store.get(subPath) || {} : {};
+        store.set(subPath, { ...prev, ...data });
+      },
+      async getLatestMenu() {
+        return null;
+      },
+    };
+    __setServerDbAdapterForTests(mockDb);
+
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async () =>
+          ({
+            output_text:
+              'Logged your eggs for breakfast!\n```command\n{"action":"LOG_MEAL","data":{"mealType":"breakfast","foodName":"Boiled Eggs","quantity":"2 pieces","calories":156,"protein":12.6,"carbs":1.2,"fats":10.6}}\n```',
+          }) as any,
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    const mock = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.0.0.2" },
+        body: {
+          action: "chat",
+          payload: {
+            message: "Log 2 boiled eggs for breakfast",
+            localDate: "2026-12-07",
+          },
+        },
+      },
+      mock.res
+    );
+
+    expect(mock.statusCode).toBe(200);
+    expect(mock.body.text).toBe("Logged your eggs for breakfast!");
+    expect(mock.body.touchedStores).toContain("nutrition");
+    expect(mock.body.touchedDates).toContain("2026-12-07");
+    expect(mock.body.actions).toHaveLength(1);
+
+    const savedLog = store.get("logs/2026-12-07");
+    expect(savedLog?.breakfast).toHaveLength(1);
+    expect(savedLog?.breakfast?.[0]?.name).toBe("BOILED EGGS");
+    expect(savedLog?.totals?.calories).toBe(156);
+    expect(savedLog?.totals?.protein).toBe(12.6);
+  });
+
+  it("enforces per-user sliding-window rate limits with 429 and Retry-After", async () => {
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async () => ({ output_text: '{"calories":100,"protein":5,"carbs":10,"fats":4}' }) as any,
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    for (let i = 0; i < 30; i++) {
+      const m = createMockRes();
+      await handler(
+        {
+          method: "POST",
+          headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": `10.1.0.${i + 1}` },
+          body: { action: "estimate_macros", payload: { foodName: "Banana" } },
+        },
+        m.res
+      );
+      expect(m.statusCode).toBe(200);
+    }
+
+    const blocked = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.1.0.99" },
+        body: { action: "estimate_macros", payload: { foodName: "Banana" } },
+      },
+      blocked.res
+    );
+    expect(blocked.statusCode).toBe(429);
+    expect(Number(blocked.headers["Retry-After"])).toBeGreaterThanOrEqual(1);
+  });
+});

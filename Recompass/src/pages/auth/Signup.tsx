@@ -1,10 +1,8 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
-import { createUserWithEmailAndPassword, signInWithPopup, GoogleAuthProvider } from "firebase/auth";
-import { auth, db } from "@/lib/firebase/config";
-import { setDoc, doc, getDoc } from "firebase/firestore";
 import { useNavigate, Navigate, Link } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
+import { useAuth } from "@/hooks/useAuth";
+import { signInWithGoogleProvider, signUpWithEmail } from "@/services/authService";
 import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
 
 export default function Signup() {
@@ -19,7 +17,6 @@ export default function Signup() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
   const { currentUser, userProfile } = useAuth();
-  const provider = new GoogleAuthProvider();
 
   // If already logged in, redirect to app or onboarding
   if (currentUser) {
@@ -43,13 +40,7 @@ export default function Signup() {
     try {
       setError("");
       setLoading(true);
-      const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await setDoc(doc(db, "users", userCredential.user.uid, "profile", "main"), {
-        name: name.trim(),
-        email: email.trim(),
-        onboardingComplete: false,
-        createdAt: new Date().toISOString(),
-      });
+      await signUpWithEmail(name, email, password);
       navigate("/onboarding");
     } catch (err: any) {
       console.error("Signup error:", err);
@@ -71,22 +62,8 @@ export default function Signup() {
     try {
       setError("");
       setGoogleLoading(true);
-      const result = await signInWithPopup(auth, provider);
-      const docRef = doc(db, "users", result.user.uid, "profile", "main");
-      const docSnap = await getDoc(docRef);
-      if (!docSnap.exists()) {
-        await setDoc(docRef, {
-          name: result.user.displayName || "User",
-          email: result.user.email,
-          onboardingComplete: false,
-          createdAt: new Date().toISOString(),
-        });
-        navigate("/onboarding");
-      } else if (!docSnap.data()?.onboardingComplete) {
-        navigate("/onboarding");
-      } else {
-        navigate("/app");
-      }
+      const { onboardingComplete } = await signInWithGoogleProvider();
+      navigate(onboardingComplete ? "/app" : "/onboarding");
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
         if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {

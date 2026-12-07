@@ -1,15 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { collection, query, orderBy, limit, getDocs } from "firebase/firestore";
+import { useAuth } from "@/hooks/useAuth";
+import { useWeeklyMenu } from "@/hooks/useWeeklyMenu";
 import { ArrowRight, Coffee, Sun, Moon, Plus, Upload, Sparkles } from "lucide-react";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
-import { cleanFoodName } from "./DailyLog";
-
-type MealPlan = { day: string; breakfast: string[]; lunch: string[]; dinner: string[]; };
-type SavedMenu = { uploadedAt: string; extractedData: MealPlan[]; };
-
+import { cleanFoodName } from "@/lib/portionClassifier";
 import { getCurrentMealIndex } from "@/lib/dateUtils";
 
 const DAYS = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
@@ -22,33 +16,10 @@ const meals = [
 
 export default function ThisWeek() {
   const { currentUser } = useAuth();
-  const cachedMenu = getCachedData<SavedMenu>("saved_mess_menu");
-  const [menu, setMenu] = useState<SavedMenu | null>(cachedMenu || null);
-  const [loading, setLoading] = useState(!cachedMenu);
+  const { savedMenu: menu, loading } = useWeeklyMenu(currentUser?.uid);
   const todayIndex = new Date().getDay() === 0 ? 6 : new Date().getDay() - 1;
   const [selectedDay, setSelectedDay] = useState(todayIndex);
   const currentMeal = getCurrentMealIndex();
-
-  useEffect(() => {
-    if (!currentUser) return;
-    let isMounted = true;
-    (async () => {
-      try {
-        const snap = await getDocs(query(collection(db, "users", currentUser.uid, "menus"), orderBy("uploadedAt", "desc"), limit(1)));
-        if (!isMounted) return;
-        if (!snap.empty) {
-          const data = snap.docs[0].data() as SavedMenu;
-          setMenu(data);
-          setCachedData("saved_mess_menu", data);
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        if (isMounted) setLoading(false);
-      }
-    })();
-    return () => { isMounted = false; };
-  }, [currentUser]);
 
   if (loading) return (
     <div className="flex items-center justify-center h-64">

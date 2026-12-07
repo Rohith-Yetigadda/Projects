@@ -1,22 +1,22 @@
 import { useEffect, useState, useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { doc, getDoc, collection, query, orderBy, limit, getDocs, setDoc } from "firebase/firestore";
+import { useAuth } from "@/hooks/useAuth";
 import { Compass, ArrowRight, Sparkles, ChefHat, Check, Zap, Coffee, Sun, Moon } from "lucide-react";
-import { getCachedData, setCachedData, clearCachedData } from "@/lib/dataCache";
+import { getCachedData } from "@/lib/dataCache";
 import { getLocalDateStr, getCurrentUpcomingMeal } from "@/lib/dateUtils";
-import { cleanFoodName } from "./DailyLog";
+import { cleanFoodName } from "@/lib/portionClassifier";
+import { getDailyGuidanceAI, getDailyLog, saveDailyLog } from "@/services/logService";
+import { getWeeklyMealForDay } from "@/services/menuService";
+import { getPantryItems } from "@/services/pantryService";
+import { isDemoModeActive } from "@/services/demoStore";
+import { AppleActivityRing } from "@/components/ui/AppleActivityRing";
 import {
-  AppleActivityRing,
   APPLE_FITNESS_MACRO_PALETTES,
   getMacroStatusCue,
   type RingData
-} from "@/components/ui/AppleActivityRing";
-
-type MacroEntry = { id?: string; name: string; quantity: string; calories: number; protein: number; carbs: number; fats: number; loggedAt?: string };
-type DayLog = { breakfast: MacroEntry[]; lunch: MacroEntry[]; dinner: MacroEntry[]; snacks: MacroEntry[]; totals?: { calories: number; protein: number; carbs: number; fats: number } };
-type MealPlan = { day: string; breakfast: string[]; lunch: string[]; dinner: string[]; };
+} from "@/lib/ringUtils";
+import type { MealPlan } from "@/types/menu";
+import type { DayLog, MacroEntry } from "@/types/nutrition";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 
 function calcTargets(profile: any) {
@@ -40,13 +40,13 @@ export default function Home() {
   const today = getLocalDateStr();
   const dayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
 
-  const cachedLog = getCachedData<DayLog>("daily_log_" + today);
-  const cachedMenu = getCachedData<MealPlan>("weekly_menu_" + dayName);
+  const cachedLog = !isDemoModeActive() ? getCachedData<DayLog>("daily_log_" + today) : null;
+  const cachedMenu = !isDemoModeActive() ? getCachedData<MealPlan>("weekly_menu_" + dayName) : null;
 
   const [todayLog, setTodayLog] = useState<DayLog>(cachedLog || { breakfast: [], lunch: [], dinner: [], snacks: [] });
   const [todayMenu, setTodayMenu] = useState<MealPlan | null>(cachedMenu || null);
   const [pantrySummary, setPantrySummary] = useState<string[]>(() => {
-    const p = getCachedData<any[]>("pantry_items") || [];
+    const p = !isDemoModeActive() ? (getCachedData<any[]>("pantry_items") || []) : [];
     return p.filter(i => (Number(i?.quantity) || 0) > 0).map(i => `${i.name} (${i.quantity} ${i.unit})`);
   });
   const [loading, setLoading] = useState(!cachedLog);
@@ -66,28 +66,17 @@ export default function Home() {
     let isMounted = true;
     (async () => {
       try {
-        const [logSnap, menuSnap, pantrySnap] = await Promise.all([
-          getDoc(doc(db, "users", currentUser.uid, "logs", today)),
-          getDocs(query(collection(db, "users", currentUser.uid, "menus"), orderBy("uploadedAt", "desc"), limit(1))),
-          getDoc(doc(db, "users", currentUser.uid, "pantry", "current")),
+        const [logData, selectedMenu, items] = await Promise.all([
+          getDailyLog(currentUser.uid, today),
+          getWeeklyMealForDay(currentUser.uid, dayName),
+          getPantryItems(currentUser.uid),
         ]);
         if (!isMounted) return;
-        if (logSnap.exists()) {
-          const lData = logSnap.data() as DayLog;
-          setTodayLog(lData);
-          setCachedData("daily_log_" + today, lData);
-        }
-        if (!menuSnap.empty) {
-          const extracted: MealPlan[] = menuSnap.docs[0].data().extractedData || [];
-          const selected = extracted.find(d => d.day === dayName) || extracted[0] || null;
-          setTodayMenu(selected);
-          if (selected) setCachedData("weekly_menu_" + dayName, selected);
-        }
-        if (pantrySnap.exists()) {
-          const items = pantrySnap.data()?.items || [];
-          setCachedData("pantry_items", items);
-          setPantrySummary(items.filter((i: any) => (Number(i?.quantity) || 0) > 0).map((i: any) => `${i.name} (${i.quantity} ${i.unit})`));
-        }
+        setTodayLog(logData);
+        setTodayMenu(selectedMenu);
+        setPantrySummary(
+          items.filter(i => (Number(i?.quantity) || 0) > 0).map(i => `${i.name} (${i.quantity} ${i.unit})`)
+        );
       } catch (e) {
         console.error(e);
       } finally {
@@ -105,16 +94,19 @@ export default function Home() {
     fats: a.fats + (Number(i.fats) || 0) 
   }), { calories: 0, protein: 0, carbs: 0, fats: 0 });
 
-  const remaining = { 
+  const remaining = useMemo(() => ({
     calories: Math.max(0, targets.calories - logged.calories),
-    protein: Math.max(0, targets.protein - logged.protein), 
+    protein: Math.max(0, targets.protein - logged.protein),
     carbs: Math.max(0, targets.carbs - logged.carbs),
     fats: Math.max(0, targets.fats - logged.fats)
-  };
+  }), [targets.calories, targets.protein, targets.carbs, targets.fats, logged.calories, logged.protein, logged.carbs, logged.fats]);
 
   const budgetDiff = Math.round(logged.calories - targets.calories);
-  const rawCurrentMeal = todayMenu ? todayMenu[currentMeal] || [] : [];
-  const currentMealItems = rawCurrentMeal.map(cleanFoodName).filter(Boolean);
+  const currentMealItems = useMemo(() => {
+    const rawCurrentMeal =
+      todayMenu && currentMeal !== "snacks" ? todayMenu[currentMeal] || [] : [];
+    return rawCurrentMeal.map(cleanFoodName).filter(Boolean);
+  }, [todayMenu, currentMeal]);
 
   // Authentic Apple Fitness Activity Rings Data
   const activityRings: RingData[] = useMemo(() => [
@@ -163,71 +155,67 @@ export default function Home() {
   useEffect(() => {
     if (!currentUser || loading) return;
     const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}_${userProfile?.diet || "any"}`;
-    const cached = sessionStorage.getItem(cacheKey);
-    if (cached) {
-      try {
-        setGuidance(JSON.parse(cached));
-        return;
-      } catch {}
-    }
-
-    if (currentMealItems.length === 0) {
-      setGuidance({
-        headline: "No Mess Menu Today",
-        advice: remaining.calories > 0
-          ? `You have ${Math.round(remaining.calories)} kcal and ${Math.round(remaining.protein)}g protein remaining. Log your meal or check your pantry staples.`
-          : "Calorie target reached for today. Stay hydrated and prioritize recovery!"
-      });
-      return;
-    }
-
     let isMounted = true;
-    setLoadingGuidance(true);
 
-    fetch("/api/compass", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "get_daily_guidance",
-        payload: {
-          currentMeal,
-          menuItems: currentMealItems,
-          remaining,
-          goal: userProfile?.goal || "maintain",
-          diet: userProfile?.diet || "eggetarian",
-          pantryItems: pantrySummary.slice(0, 20),
+    Promise.resolve().then(() => {
+      if (!isMounted) return;
+      const cached = sessionStorage.getItem(cacheKey);
+      if (cached) {
+        try {
+          setGuidance(JSON.parse(cached));
+          return;
+        } catch {
+          // ignore invalid cached guidance
         }
+      }
+
+      if (currentMealItems.length === 0) {
+        setGuidance({
+          headline: "No Mess Menu Today",
+          advice: remaining.calories > 0
+            ? `You have ${Math.round(remaining.calories)} kcal and ${Math.round(remaining.protein)}g protein remaining. Log your meal or check your pantry staples.`
+            : "Calorie target reached for today. Stay hydrated and prioritize recovery!"
+        });
+        return;
+      }
+
+      setLoadingGuidance(true);
+      getDailyGuidanceAI({
+        currentMeal,
+        menuItems: currentMealItems,
+        remaining,
+        goal: userProfile?.goal || "maintain",
+        diet: userProfile?.diet || "eggetarian",
+        pantryItems: pantrySummary.slice(0, 20),
       })
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (!isMounted) return;
-        if (data && data.advice) {
-          setGuidance(data);
-          sessionStorage.setItem(cacheKey, JSON.stringify(data));
-        } else {
-          // Instant Fallback
+        .then(data => {
+          if (!isMounted) return;
+          if (data && data.advice) {
+            setGuidance(data);
+            try { sessionStorage.setItem(cacheKey, JSON.stringify(data)); } catch {}
+          } else {
+            setGuidance({
+              headline: `${mealLabels[currentMeal]} Strategy`,
+              advice: remaining.protein > 20
+                ? `Mess serves ${currentMealItems.slice(0, 2).join(" & ")}. Prioritize higher protein portions to close your ${Math.round(remaining.protein)}g gap.`
+                : `Today's menu: ${currentMealItems.slice(0, 3).join(", ")}. Stay mindful of portion sizes to preserve your ${Math.round(remaining.calories)} kcal budget.`
+            });
+          }
+        })
+        .catch(() => {
+          if (!isMounted) return;
           setGuidance({
             headline: `${mealLabels[currentMeal]} Strategy`,
-            advice: remaining.protein > 20
-              ? `Mess serves ${currentMealItems.slice(0, 2).join(" & ")}. Prioritize higher protein portions to close your ${Math.round(remaining.protein)}g gap.`
-              : `Today's menu: ${currentMealItems.slice(0, 3).join(", ")}. Stay mindful of portion sizes to preserve your ${Math.round(remaining.calories)} kcal budget.`
+            advice: `Mess serves ${currentMealItems.slice(0, 3).join(", ")}. Balance your carbs and protein against your remaining budget.`
           });
-        }
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setGuidance({
-          headline: `${mealLabels[currentMeal]} Strategy`,
-          advice: `Mess serves ${currentMealItems.slice(0, 3).join(", ")}. Balance your carbs and protein against your remaining budget.`
+        })
+        .finally(() => {
+          if (isMounted) setLoadingGuidance(false);
         });
-      })
-      .finally(() => {
-        if (isMounted) setLoadingGuidance(false);
-      });
+    });
 
     return () => { isMounted = false; };
-  }, [currentUser, today, currentMeal, currentMealItems.length, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary.length]);
+  }, [currentUser, today, currentMeal, currentMealItems, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary, remaining]);
 
   // Quick 1-tap combo log
   const handleLogSuggestedCombo = async () => {
@@ -246,20 +234,18 @@ export default function Home() {
       }));
 
       const updatedMeal = [...(todayLog[currentMeal] || []), ...newEntries];
-      const updatedLog = { ...todayLog, [currentMeal]: updatedMeal };
-      
-      const all = [...(updatedLog.breakfast||[]), ...(updatedLog.lunch||[]), ...(updatedLog.dinner||[]), ...(updatedLog.snacks||[])];
-      updatedLog.totals = all.reduce((a, i) => ({
-        calories: a.calories + i.calories,
-        protein: a.protein + i.protein,
-        carbs: a.carbs + i.carbs,
-        fats: a.fats + i.fats
-      }), { calories: 0, protein: 0, carbs: 0, fats: 0 });
-
-      setTodayLog(updatedLog);
-      setCachedData("daily_log_" + today, updatedLog);
-      clearCachedData("progress_7_days_v2");
-      await setDoc(doc(db, "users", currentUser.uid, "logs", today), updatedLog, { merge: true });
+      const saved = await saveDailyLog(currentUser.uid, today, {
+        ...todayLog,
+        [currentMeal]: updatedMeal,
+        breakfast: todayLog.breakfast || [],
+        lunch: todayLog.lunch || [],
+        dinner: todayLog.dinner || [],
+        snacks: todayLog.snacks || [],
+        ...(currentMeal === "breakfast" ? { breakfast: updatedMeal } : {}),
+        ...(currentMeal === "lunch" ? { lunch: updatedMeal } : {}),
+        ...(currentMeal === "dinner" ? { dinner: updatedMeal } : {}),
+      });
+      setTodayLog(saved);
       setComboLogged(true);
       setTimeout(() => setComboLogged(false), 3000);
     } catch (err) {

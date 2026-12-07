@@ -1,15 +1,41 @@
-import { useState, useEffect } from "react";
-import { useAuth } from "@/contexts/AuthContext";
-import { db, auth } from "@/lib/firebase/config";
-import { doc, setDoc } from "firebase/firestore";
-import { signOut } from "firebase/auth";
+import { useState } from "react";
+import { useAuth } from "@/hooks/useAuth";
+import { updateUserProfile } from "@/services/profileService";
+import { signOutFirebaseUser } from "@/services/authService";
 import { useNavigate } from "react-router-dom";
 import { User, Target, Activity, LogOut, Check, Loader2, Sparkles, PieChart, Flame, Wallet, RotateCcw, Utensils } from "lucide-react";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
+function toProfileFormState(userProfile: Record<string, any> | null) {
+  return {
+    name: userProfile?.name || "",
+    age: userProfile?.age ? String(userProfile.age) : "",
+    weight: userProfile?.weight ? String(userProfile.weight) : "",
+    height: userProfile?.height ? String(userProfile.height) : "",
+    gender: userProfile?.gender || "male",
+    activity: userProfile?.activity || "moderate",
+    bodyFat: userProfile?.bodyFat !== undefined && userProfile?.bodyFat !== null ? String(userProfile.bodyFat) : "",
+    diet: userProfile?.diet || "eggetarian",
+    cookingSkill: userProfile?.cookingSkill || "basic",
+    goal: userProfile?.goal || "maintain",
+    budget: userProfile?.budget || "3000",
+    customTargetsEnabled: userProfile?.targetOverrides?.enabled === true || String(userProfile?.targetOverrides?.enabled) === "true",
+    customCalories: userProfile?.targetOverrides?.calories ? String(userProfile.targetOverrides.calories) : "",
+    customProtein: userProfile?.targetOverrides?.protein ? String(userProfile.targetOverrides.protein) : "",
+    customCarbs: userProfile?.targetOverrides?.carbs ? String(userProfile.targetOverrides.carbs) : "",
+    customFats: userProfile?.targetOverrides?.fats ? String(userProfile.targetOverrides.fats) : "",
+  };
+}
+
 export default function Profile() {
-  const { userProfile, refreshProfile } = useAuth();
+  const { userProfile } = useAuth();
+  const profileKey = userProfile ? JSON.stringify(userProfile) : "empty";
+  return <ProfileContent key={profileKey} />;
+}
+
+function ProfileContent() {
+  const { currentUser, userProfile, refreshProfile, isDemo, exitDemoMode } = useAuth();
   const navigate = useNavigate();
   
   const [saving, setSaving] = useState(false);
@@ -18,47 +44,7 @@ export default function Profile() {
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const [activeTab, setActiveTab] = useState<"vitals" | "targets">("vitals");
   
-  const [data, setData] = useState({
-    name: "",
-    age: "",
-    weight: "",
-    height: "",
-    gender: "male",
-    activity: "moderate",
-    bodyFat: "",
-    diet: "eggetarian",
-    cookingSkill: "basic",
-    goal: "maintain",
-    budget: "3000",
-    customTargetsEnabled: false,
-    customCalories: "",
-    customProtein: "",
-    customCarbs: "",
-    customFats: ""
-  });
-
-  useEffect(() => {
-    if (userProfile) {
-      setData({
-        name: userProfile.name || "",
-        age: userProfile.age ? String(userProfile.age) : "",
-        weight: userProfile.weight ? String(userProfile.weight) : "",
-        height: userProfile.height ? String(userProfile.height) : "",
-        gender: userProfile.gender || "male",
-        activity: userProfile.activity || "moderate",
-        bodyFat: userProfile.bodyFat !== undefined && userProfile.bodyFat !== null ? String(userProfile.bodyFat) : "",
-        diet: userProfile.diet || "eggetarian",
-        cookingSkill: userProfile.cookingSkill || "basic",
-        goal: userProfile.goal || "maintain",
-        budget: userProfile.budget || "3000",
-        customTargetsEnabled: userProfile.targetOverrides?.enabled === true || String(userProfile.targetOverrides?.enabled) === "true",
-        customCalories: userProfile.targetOverrides?.calories ? String(userProfile.targetOverrides.calories) : "",
-        customProtein: userProfile.targetOverrides?.protein ? String(userProfile.targetOverrides.protein) : "",
-        customCarbs: userProfile.targetOverrides?.carbs ? String(userProfile.targetOverrides.carbs) : "",
-        customFats: userProfile.targetOverrides?.fats ? String(userProfile.targetOverrides.fats) : "",
-      });
-    }
-  }, [userProfile]);
+  const [data, setData] = useState(() => toProfileFormState(userProfile));
 
   // Auto-calculated preview via centralized sports nutrition target engine (always passes current bio + goal)
   const macroCalc = calculateMacroTargets({
@@ -103,7 +89,7 @@ export default function Profile() {
   };
 
   const handleSave = async () => {
-    if (!auth.currentUser) return;
+    if (!currentUser) return;
     setValidationError("");
 
     const ageNum = parseInt(data.age, 10);
@@ -159,7 +145,7 @@ export default function Profile() {
               fats: autoFats,
             }
       };
-      await setDoc(doc(db, "users", auth.currentUser.uid, "profile", "main"), updates, { merge: true });
+      await updateUserProfile(currentUser.uid, updates);
       await refreshProfile();
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
@@ -172,7 +158,11 @@ export default function Profile() {
   };
 
   const handleLogout = async () => {
-    await signOut(auth);
+    if (isDemo) {
+      exitDemoMode();
+    } else {
+      await signOutFirebaseUser();
+    }
     navigate("/login");
   };
 

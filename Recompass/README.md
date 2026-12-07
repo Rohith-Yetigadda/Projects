@@ -15,13 +15,14 @@
   [![React](https://img.shields.io/badge/React-19.2-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
   [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
   [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38B2AC?style=flat-square&logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
-  [![Google Gemini](https://img.shields.io/badge/Google_Gemini-3.5_Flash--Lite-4285F4?style=flat-square&logo=google&logoColor=white)](https://ai.google.dev/)
+  [![Google Gemini](https://img.shields.io/badge/Google_Gemini-Self--Healing_Interactions-4285F4?style=flat-square&logo=google&logoColor=white)](https://ai.google.dev/)
   [![Firebase](https://img.shields.io/badge/Firebase-Auth_%26_Firestore-FFCA28?style=flat-square&logo=firebase&logoColor=black)](https://firebase.google.com/)
+  [![Vitest](https://img.shields.io/badge/Vitest-Tested-6E9F18?style=flat-square&logo=vitest&logoColor=white)](https://vitest.dev/)
   [![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-000000?style=flat-square&logo=vercel&logoColor=white)](https://vercel.com/)
 
   ---
 
-  [Live Demo](https://recompass-tracker.vercel.app/) &bull; [Key Workflows](#-key-core-workflows) &bull; [Architecture](#-system-architecture) &bull; [Getting Started](#-local-setup--development)
+  [Live App](https://recompass-tracker.vercel.app/) &bull; [Core Workflows](#-key-core-workflows) &bull; [Architecture](#-system-architecture) &bull; [Security Model](#-security--data-integrity) &bull; [Testing & CI](#-testing--quality-gates) &bull; [Deployment](#-local-setup--vercel-deployment)
 
 </div>
 
@@ -29,181 +30,156 @@
 
 ## 📌 Executive Summary
 
-**Recompass** is an end-to-end nutritional management system built specifically for university students living in hostel dormitories and dining at institutional messes. 
+**Recompass** is a full-stack nutritional operating system built for university students living in hostel dormitories and dining at institutional mess halls.
 
-Generic fitness tracking apps (MyFitnessPal, HealthifyMe, MacroFactor) make an unviable assumption: that users have home kitchens, digital food scales, and barcode-labeled ingredients. In a university mess hall, food is prepared in bulk, served in mess utensils (ladles, paddles, pieces), and changes every day according to a notice board timetable.
+Generic fitness trackers assume home kitchens, digital scales, and barcode labels. Recompass adapts to institutional dining through calibrated Indian mess utensils (`ladle`, `paddle`, `cup/mug`, `piece`), timetable OCR extraction, dorm-appliance-constrained recipe generation, automated pantry inventory deduction, and an authenticated multimodal AI coach (**Compass AI**) backed by server-verified Firestore mutations.
 
-Recompass bridges this gap with an intelligent multimodal AI engine, hardware-calibrated portion models, and a hostel-centric pantry and recipe manager.
-
----
-
-## 🎯 The Problem
-
-1. **Uncalibrated Mess Hall Dining**: Mess halls do not publish caloric or macronutrient data. Asking students to weigh dal or rice in grams with a kitchen scale at a cafeteria counter is socially and practically impossible.
-2. **Volatile Weekly Schedules**: Mess committees rotate menus across Breakfast, Lunch, Snacks, and Dinner across 7 days. Students often skip meals or over-consume carbs without realizing it.
-3. **Dorm Room Cooking Constraints**: When mess food is unpalatable or protein-deficient, students cook in dorm rooms using restricted appliances (electric kettles, induction plates, sandwich toasters, air fryers). Generic recipe apps recommend 4-burner stovetops and 20 exotic ingredients.
-4. **Disconnected Macro Math**: Most apps fail to accurately distinguish between Body Recomposition (recomp) and Maintenance, forcing rigid formulas that ignore whether a user knows their body fat percentage or not.
+Visitors and reviewers can explore the entire application immediately in 1 click using the **Try Sample Demo** sandbox from the Landing or Login page without creating an account.
 
 ---
 
 ## ⚡ Key Core Workflows
 
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                        RECOMPASS OS WORKFLOWS                         │
-└────────────────────────────────────────────────────────────────────────┘
-       │                        │                        │
-       ▼                        ▼                        ▼
- 1. Timetable OCR         2. Tactical Daily Log     3. Dorm Cook Engine
-    (Vision AI)             (Apple Activity Rings)     (Hardware Synced)
-       │                        │                        │
-       ▼                        ▼                        ▼
- 4. Compass AI Agent      5. Biometric Recomp       6. Auto-Deduct Pantry
-    (Plate & Q&A)            (Katch-McArdle/Mifflin)    (Restock to Groceries)
-```
-
-### 1. Weekly Mess Menu Scanner (Multimodal OCR)
-- Upload a notice board photo or PDF schedule of the mess timetable.
-- Powered by **Gemini Vision AI**, the scanner parses days (Monday–Sunday) and meal slots (Breakfast, Lunch, Dinner).
-- Strips dirty formatting, portion suffixes (`Banana - 1pc` &rarr; `Banana`), and normalizes dish names into title case.
-- Automatically generates the user's interactive weekly schedule.
-
-### 2. Tactical Daily Log & Apple Fitness Macro Rings
-- Visualized using high-fidelity **Apple Fitness activity rings** for Calories, Protein, Carbs, and Fats.
-- Eliminates kitchen scale requirements using **calibrated Indian mess units**:
-  - Liquid Curries/Dal: `1 ladle (~100ml)`
-  - Rice/Biryani: `1 paddle (~150g)`
-  - Milk/Tea/Beverages: `1 cup (150ml)` or `1 mug (250ml)`
-  - Breads/Eggs/Bananas: `1 piece` / `2 pieces`
-  - Sabzi/Dry Bhaji: `1 serving`
-  - Spreads (Peanut Butter, Jam, Mayo): `1 tbsp (~15g)`
-- **Optimistic 0ms UI**: When picking portions, live macros are calculated in real time. Tapping *"Log Food"* logs instantly to state and updates rings with zero blocking spinners.
-- **Custom Staples**: Save repeat dorm meals (e.g., *"Whey in 250ml Milk"*) to log with 1 tap.
-
-### 3. Dorm Room Cook Engine
-- Generates high-protein student recipes using only what's currently in your pantry.
-- **Hostel Hardware Settings**: Filter by available dorm gear (*Electric Kettle, Induction Cooktop, Microwave, Sandwich Toaster, Air Fryer, No-Cook Shake*).
-- **Culinary Flavor Isolation**: Strict sweet vs. savory rules prevent bizarre AI recipe hallucinations (guarantees zero fruit in egg omelettes and zero savory spices in sweet dessert oats).
-- **Skill Tier Customization**: Beginner (1-kettle dump & heat), Intermediate, or Hostel Masterchef.
-
-### 4. Dorm Pantry & Inventory Deduction Synergy
-- Track groceries, snacks, protein powders, oats, spreads, and milk.
-- Unit-aware stock status evaluation (*In Stock, Low Stock, Depleted*).
-- **Cook-to-Pantry Synergy**: Logging a cooked recipe automatically calculates and deducts pantry inventory (e.g., deducting 30g whey powder and 200ml milk).
-- **Low-Stock Alert & 1-Tap Restock**: Depleted pantry items can be transferred directly into the **Groceries** restock checklist.
-
-### 5. Compass AI: Tactical Sports Nutritionist
-- An omniscient conversational nutrition coach grounded in today's mess menu and your remaining macro targets.
-- **Plate Photo Analysis**: Snap a photo of your mess food tray for instant calorie and macronutrient breakdown.
-- **Direct Agent Actions**: Compass AI can log meals, add pantry supplies, add groceries, or update fitness goals directly on behalf of the user, confirmed with verified badge cards.
-
-### 6. Dynamic Recomp & Biometric Goal Engine
-- Scientific energy expenditure calculation based on height, weight, age, biological sex, and activity level.
-- **Optional Body Fat %**:
-  - *Supplied (5%–55%)*: Calculates using the **Katch-McArdle Formula** based on Lean Body Mass (LBM).
-  - *Omitted/Unknown*: Automatically falls back to the **Mifflin-St Jeor Equation**.
-- **Recomp vs. Maintenance Differentiation**:
-  - *Recomp*: Calibrated &minus;175 kcal tactical deficit paired with elevated protein target (2.0g/kg).
-  - *Maintenance*: 100% TDEE with balanced protein target (1.6g/kg).
-- **1-Tap Goal Sync**: Instant re-synchronization between custom target overrides and macro calculators.
+1. **Weekly Mess Menu Scanner (Multimodal OCR)**: Upload a mess timetable photo or PDF; Gemini Vision parses days (`Monday`–`Sunday`) and meals (`Breakfast`, `Lunch`, `Dinner`), strips dirty portion labels, and builds your weekly schedule.
+2. **Tactical Daily Log & Apple Activity Rings**: Real-time Calories, Protein, Carbs, and Fats tracking with calibrated hostel mess portion presets, custom staples modal, and plate photo meal recognition.
+3. **Dorm Room Cook Engine**: Generates sweet/savory-isolated high-protein recipes filtered by your stocked pantry ingredients and dorm hardware (*Electric Kettle, Induction, Microwave, Sandwich Toaster, Air Fryer, No-Cook*).
+4. **Auto-Deduct Pantry & Groceries Sync**: Logging a cooked recipe calculates exact fractional/unit-converted deductions (`kg`↔`g`, `l`↔`ml`, `scoop`, `tbsp`, `slice`↔`pack`) and pushes low-stock items to your Groceries checklist.
+5. **Compass AI Agent**: Grounded nutrition coach with image plate analysis and **server-executed agent commands** (`LOG_MEAL`, `ADD_PANTRY`, `ADD_GROCERIES`, `UPDATE_GOAL`, `UPDATE_WEIGHT`, etc.) validated by Zod schemas and persisted safely via backend Firestore handlers.
+6. **Dynamic Recomp & Biometric Target Engine**: Uses Katch-McArdle when valid body-fat % (5–55%) is provided and falls back to Mifflin-St Jeor, supporting Fat Loss, Recomp, Muscle Gain, Maintenance, and manual macro overrides.
 
 ---
 
 ## 🏗️ System Architecture
 
+Recompass enforces a strict **Frontend → Service Layer → Authenticated BFF API → Database** architecture. React pages and components never import `firebase/firestore` or `firebase/auth` directly.
+
 ```mermaid
 flowchart TD
-    subgraph Client ["Client Layer (Web & Mobile Browser)"]
-        UI["React 19 + Tailwind v4 + Lucide"]
-        Store["State Management + SWR Cache + LocalStorage"]
-        Rings["Apple Activity Rings SVG Engine"]
+    subgraph Client ["Client Layer (React 19 + Lazy Routes + ErrorBoundary)"]
+        Pages["Pages (Thin Route Orchestrators)"]
+        Components["Modular Domain Components (daily-log, compass, cook, ui)"]
+        Hooks["State Hooks (useAuth, useDailyLog, useStaples, usePantry, useWeeklyMenu)"]
+        Services["Domain Repositories + apiClient (Bearer ID Token) + Demo Sandbox Store"]
     end
 
-    subgraph Security ["Security & Auth Guards"]
-        Auth["Firebase Authentication (Email/Password & Guest)"]
-        Rules["Cloud Firestore Security Rules (RBAC & User Isolation)"]
+    subgraph Security ["Edge & API Security Boundary (/api/compass)"]
+        CSP["Vercel Security Headers (CSP, X-Frame-Options, nosniff)"]
+        AuthJWKS["Firebase Bearer Token Verification (jose Remote JWKS)"]
+        RateLimit["Per-User (30/min) & Per-IP (60/min) Sliding-Window Rate Limiter"]
+        Zod["Strict Shared Zod Request & Command Validation (src/shared/schemas.ts)"]
     end
 
-    subgraph Backend ["Backend & API Services"]
-        API["Vercel Serverless Functions (/api/compass)"]
-        MemCache["Dual-Tier In-Memory LRU Cache"]
+    subgraph Backend ["Serverless Execution & AI"]
+        Handlers["Action Router (api/_lib/compassHandlers.ts)"]
+        AgentExec["Verified Agent Command Executor (api/_lib/agentExecutor.ts)"]
+        Gemini["Self-Healing Gemini Client (FAST & REASONING Chains + Live models.list Discovery)"]
     end
 
-    subgraph AI ["Google Gemini Generative AI"]
-        GeminiLite["gemini-3.5-flash-lite (Primary ~600ms)"]
-        GeminiFlash["gemini-3.5-flash (Fallback)"]
-        Vision["Gemini Multimodal Vision (OCR & Plate Analysis)"]
+    subgraph Data ["Google Cloud / Firebase Persistence"]
+        Rules["Hardened firestore.rules (Subcollection + Type + Bounds Enforcement)"]
+        Firestore[("Cloud Firestore (users/{uid}/*)")]
     end
 
-    subgraph Database ["Persistence Layer"]
-        Firestore[("Cloud Firestore")]
-    end
-
-    UI <--> Store
-    Store <--> Rings
-    Client <--> Auth
-    Client <--> Rules <--> Firestore
-    Client <--> API
-    API <--> MemCache
-    API <--> GeminiLite
-    GeminiLite -.->|Fallback| GeminiFlash
-    API <--> Vision
+    Pages --> Components
+    Pages --> Hooks
+    Hooks --> Services
+    Client --- CSP
+    Services -->|"CRUD via Repositories"| Rules
+    Rules --> Firestore
+    Services -->|"POST /api/compass (Bearer ID Token)"| AuthJWKS
+    AuthJWKS --> RateLimit
+    RateLimit --> Zod
+    Zod --> Handlers
+    Handlers --> Gemini
+    Handlers --> AgentExec
+    AgentExec -->|"Firestore REST (Service Account or Verified Caller Token)"| Firestore
 ```
 
----
-
-## 🛠️ Technology Stack
-
-| Layer | Technology | Purpose & Rationale |
-| :--- | :--- | :--- |
-| **Frontend Framework** | **React 19.2** | High-performance component tree with modern hooks and fast reconciliation. |
-| **Language** | **TypeScript 5.9** | Strict type safety across biometrics, nutritional models, and API contracts. |
-| **Build Tool** | **Vite 8.2** | Near-instant HMR and optimized production bundling with tree-shaking. |
-| **Styling** | **Tailwind CSS v4** | Modern dark-mode palette (`#0a0b0e`), custom CSS theme tokens, responsive ergonomics. |
-| **AI Models** | **Gemini 3.5 Flash-Lite** | Ultra-fast sub-second macro classification, OCR parsing, and JSON generation. |
-| **Backend & Cloud** | **Vercel Serverless** | Zero-cold-start API handlers with bodyParser support for menu image/PDF uploads. |
-| **Database** | **Google Cloud Firestore** | Real-time reactive document database for user profiles, logs, menus, and pantry stash. |
-| **Authentication** | **Firebase Auth** | Secure session management with strict route guards for authenticated students. |
-| **Data Visualization** | **Recharts & Custom SVG** | Interactive Apple Activity ring animations and 7-day metabolic trend charting. |
-| **UI Components** | **Radix UI Primitives** | Unstyled accessible modal dialogs, select dropdowns, and tabs. |
+### Self-Healing Gemini Model Resolution
+`api/_lib/geminiClient.ts` eliminates manual model deprecation edits by resolving models across a priority chain (`FAST_CANDIDATES` / `REASONING_CANDIDATES`) with per-tier sticky caching, automatic retry without `thinking_level` if unsupported, and dynamic `ai.models.list()` fallback discovery whenever a model ID is deprecated or rate-limited (`404`/`429`).
 
 ---
 
 ## 🔒 Security & Data Integrity
 
-- **User-Isolated Storage**: Every user's logs, pantry, menus, and biometrics are isolated under `users/{userId}/*` in Cloud Firestore.
-- **Declarative Security Rules**: Hardened `firestore.rules` verify `request.auth.uid == userId` on all CRUD operations, preventing unauthorized cross-user reads or writes.
-- **Destructive Action Guards**: Standardized `ConfirmDialog` modals guard all destructive operations (meal deletions, staple removals, pantry deletions, grocery clear-offs, and profile sign-outs) to eliminate accidental touch taps on mobile.
-- **Input Sanitization**: Macro values are scrubbed via `sanitizeMacros()` to prevent negative numbers, division by zero, or NaN errors.
+- **Zero Unauthenticated AI Endpoints**: `POST /api/compass` extracts `Authorization: Bearer <Firebase ID Token>`, verifies signatures against Google Secure Token JWKS (`jose`), binds operations to verified `uid`, and returns `401` on missing/invalid tokens.
+- **Server-Side Agent Execution**: Compass AI command blocks (`LOG_MEAL`, `ADD_PANTRY`, `ADD_GROCERIES`, etc.) are parsed, schema-validated via `CompassCommandSchema`, clamped via `clampMacroRecord`, and executed server-side in `api/_lib/agentExecutor.ts`.
+- **Zod Input & Payload Guards**: All API actions share strict TypeScript + Zod contracts (`src/shared/schemas.ts`) plus a 16 MB request cap and sliding-window rate limits (`429` + `Retry-After`).
+- **Hardened `firestore.rules`**: Restricts writes strictly to approved subcollections (`profile/main`, `logs`, `menus`, `pantry/current`, `groceries/current`, `staples/current`, `cook/preferences`, `weights/history`, `compass_sessions`), validating field types, string lengths, array sizes, and non-negative numeric bounds.
+- **HTTP Security Headers (`vercel.json`)**: Configures strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `Permissions-Policy`.
+- **Session & Storage Hygiene**: Signing out invokes `clearAllCachedData()`, scrubbing user-scoped cache keys, daily guidance session entries, sort preferences, and cached recipes across `localStorage`, `sessionStorage`, and memory.
 
 ---
 
-## 💻 Local Setup & Development
+## 📁 Folder Structure
+
+```text
+Recompass/
+├── api/
+│   ├── compass.ts                  # Vercel BFF entry point (JWKS auth, rate limit, Zod validation)
+│   └── _lib/
+│       ├── auth.ts                 # Firebase ID token verification (jose JWKS) & client IP resolver
+│       ├── agentExecutor.ts        # Server-verified execution for 30 Compass agent commands
+│       ├── compassHandlers.ts      # Action router & response normalizers
+│       ├── firestoreServer.ts      # Firestore REST client (Service Account or verified caller token)
+│       ├── geminiClient.ts         # Self-healing Gemini Interactions client + dynamic discovery
+│       ├── rateLimit.ts            # Sliding-window per-user & per-IP rate limiter
+│       ├── schemas.ts              # Structured Gemini JSON output schemas
+│       └── prompts/compassPrompts.ts
+├── src/
+│   ├── shared/schemas.ts           # Client/server shared Zod schemas & macro clampers
+│   ├── types/                      # Domain types (nutrition, menu, pantry, chat)
+│   ├── data/demoData.ts            # Pre-populated sample profile, menu, pantry & logs for Demo Mode
+│   ├── services/                   # API client & Firestore/Demo repositories (zero DB in UI)
+│   ├── hooks/                      # Domain state hooks (useAuth, useDailyLog, useStaples, usePantry, useWeeklyMenu)
+│   ├── lib/                        # Pure math & domain engines (nutritionCalculator, pantryDeduction, portionClassifier)
+│   ├── contexts/                   # AuthContext & Demo sandbox lifecycle
+│   ├── components/
+│   │   ├── ErrorBoundary.tsx       # Route-level crash boundary & recovery UI
+│   │   ├── compass/                # Modular chat list, action cards, history drawer, composer
+│   │   ├── cook/                   # Ingredient selector, recipe cards, recipe detail modal
+│   │   ├── daily-log/              # Meal cards, quantity picker, photo confirm, staples modals
+│   │   ├── layout/                 # AppShell (Demo Mode banner) & Navigation
+│   │   └── ui/                     # Reusable primitives (AppleActivityRing, ConfirmDialog, Dropdowns)
+│   └── pages/                      # Thin route orchestrators loaded via React.lazy()
+├── tests/                          # Vitest unit, schema, React UI & BFF API integration suites
+├── .github/workflows/ci.yml        # Automated Lint, Typecheck, Test & Build CI pipeline
+├── firestore.rules                 # Hardened Cloud Firestore rules
+├── vercel.json                     # SPA rewrites + security headers + CSP
+└── vite.config.ts                  # Manual vendor chunk splitting & authenticated local /api/compass middleware
+```
+
+---
+
+## ✅ Testing & Quality Gates
+
+| Command | Purpose |
+| :--- | :--- |
+| `npm run lint` | Runs `oxlint` across the codebase (`0 warnings, 0 errors`) |
+| `npm run typecheck` | Typechecks both `src/` (`tsc -b`) and `api/` (`tsc -p tsconfig.api.json --noEmit`) |
+| `npm test` | Runs Vitest unit, Zod schema, UI `ErrorBoundary`, and mocked `POST /api/compass` API tests |
+| `npm run build` | Builds code-split production bundles with `manualChunks` (`react`, `firebase`, `recharts`, `markdown`, `icons`) |
+
+---
+
+## 💻 Local Setup & Vercel Deployment
 
 ### Prerequisites
-- **Node.js**: v18.0.0 or higher
-- **npm** or **pnpm**
+- **Node.js 20+** and **npm**
 - A **Google Gemini API Key** ([Google AI Studio](https://aistudio.google.com/))
-- A **Firebase Project** with Authentication & Firestore enabled
+- A **Firebase Project** with Authentication & Cloud Firestore enabled
 
-### 1. Clone the Repository
-```bash
-git clone https://github.com/Rohith-Yetigadda/Projects.git
-cd Projects/Recompass
-```
-
-### 2. Install Dependencies
+### Local Development
 ```bash
 npm install
+npm run dev
 ```
-
-### 3. Configure Environment Variables
-Create a `.env` file in the `Recompass` directory:
+Create `.env` in `Recompass/`:
 ```env
-# Google Gemini API Key
+# Server-side AI credentials
 AI_API_KEY=your_gemini_api_key_here
 
-# Firebase Configuration
+# Firebase client SDK configuration
 VITE_FIREBASE_API_KEY=your_firebase_api_key
 VITE_FIREBASE_AUTH_DOMAIN=your_project.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=your_project_id
@@ -211,39 +187,20 @@ VITE_FIREBASE_STORAGE_BUCKET=your_project.firebasestorage.app
 VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
 VITE_FIREBASE_APP_ID=your_app_id
 VITE_FIREBASE_MEASUREMENT_ID=your_measurement_id
+
+# Optional: Firebase Admin service account JSON (raw or base64) for server-side agent writes.
+# When omitted, api/_lib/firestoreServer.ts authenticates writes using the caller's verified Firebase ID token under firestore.rules.
+# FIREBASE_SERVICE_ACCOUNT=
 ```
 
-### 4. Start Development Server
-```bash
-npm run dev
-```
-Open [http://localhost:5173](http://localhost:5173) in your browser.
-
-### 5. Build for Production
-```bash
-npm run build
-```
+### Vercel Deployment Notes
+1. Add all `VITE_FIREBASE_*` public variables and keep `AI_API_KEY` secret (server-only).
+2. Optionally set `FIREBASE_SERVICE_ACCOUNT` (minified JSON or base64 service account credentials) in Vercel Environment Variables if you want backend agent commands to sign short-lived OAuth admin tokens via `jose`; otherwise verified caller tokens enforce `firestore.rules` automatically.
+3. Deploy `firestore.rules` with `firebase deploy --only firestore:rules`.
 
 ---
 
-## 📱 Mobile-First Design & Ergonomics
+## 👥 Author
 
-Recompass was built with a **strict mobile-first philosophy** for students using smartphones on cafeteria lines:
-- **Vertical Scroll Reduction**: Pantry and Trends layouts were redesigned into high-density bento rows, reducing vertical scrolling by over 50%.
-- **Thumb-Zone Navigation**: Persistent bottom mobile dock with quick access to *Home, Menu, Daily Log, Groceries, and Cook*.
-- **Touch-Friendly Hit Targets**: Minimum 44px tap targets for portion steppers, modal triggers, and check-off pills.
-- **Visual Feedback**: Real-time optimistic ring animations and responsive badge states provide instant confirmation of all user actions.
-
----
-
-## 👥 Author & Academic Submission
-
-- **Project**: Recompass &mdash; Campus Nutrition Operating System
-- **Developer**: Rohith Sanjeev Reddy Yetigadda ([@Rohith-Yetigadda](https://github.com/Rohith-Yetigadda))
+- **Rohith Sanjeev Reddy Yetigadda** ([@Rohith-Yetigadda](https://github.com/Rohith-Yetigadda))
 - **License**: MIT License
-
----
-
-<div align="center">
-  <sub>Engineered with precision for students everywhere. Built with React 19, Tailwind CSS v4, and Google Gemini AI.</sub>
-</div>

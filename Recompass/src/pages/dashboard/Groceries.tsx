@@ -1,7 +1,5 @@
 import { useState, useEffect } from "react";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { useAuth } from "@/hooks/useAuth";
 import { Link } from "react-router-dom";
 import {
   Plus,
@@ -17,22 +15,20 @@ import {
   Wallet,
   Loader2
 } from "lucide-react";
-import { batchClassifyForPantryWithAI, classifyFoodWithAI, fastClassifyFood, migrateFoodCategory } from "@/lib/geminiClassifier";
-import { getCachedData, setCachedData } from "@/lib/dataCache";
+import { classifyFoodWithAI, fastClassifyFood } from "@/lib/geminiClassifier";
+import { getCachedData } from "@/lib/dataCache";
+import { getStockStatus } from "@/lib/pantryHelpers";
+import { isDemoModeActive } from "@/services/demoStore";
+import { getGroceryItems, saveGroceryItems, transferGroceriesToPantry } from "@/services/groceriesService";
+import { getPantryItems, savePantryItems } from "@/services/pantryService";
 import { CategoryDropdown } from "@/components/ui/CategoryDropdown";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { getStockStatus, type PantryItem } from "./Pantry";
-
-type GroceryItem = {
-  id: string;
-  name: string;
-  category: string;
-  purchased: boolean;
-};
+import { createClientId } from "@/lib/idUtils";
+import type { GroceryItem, PantryItem } from "@/types/pantry";
 
 export default function Groceries() {
   const { currentUser, userProfile } = useAuth();
-  const cachedItems = getCachedData<GroceryItem[]>("grocery_items");
+  const cachedItems = !isDemoModeActive() ? getCachedData<GroceryItem[]>("grocery_items") : null;
   const [items, setItems] = useState<GroceryItem[]>(cachedItems || []);
   const [loading, setLoading] = useState(!cachedItems);
   const [addingItem, setAddingItem] = useState(false);
@@ -77,43 +73,13 @@ export default function Groceries() {
     let isMounted = true;
     const fetchGroceries = async () => {
       try {
-        const [snap, pantrySnap] = await Promise.all([
-          getDoc(doc(db, "users", currentUser.uid, "groceries", "current")),
-          getDoc(doc(db, "users", currentUser.uid, "pantry", "current"))
+        const [loadedGroc, loadedPantry] = await Promise.all([
+          getGroceryItems(currentUser.uid),
+          getPantryItems(currentUser.uid),
         ]);
         if (!isMounted) return;
-        if (snap.exists()) {
-          const loaded: GroceryItem[] = snap.data().items || [];
-          let hadMigrations = false;
-          const migrated: GroceryItem[] = loaded.map(item => {
-            const newCat = migrateFoodCategory(item.name, item.category);
-            if (newCat !== item.category) {
-              hadMigrations = true;
-              return { ...item, category: newCat };
-            }
-            return item;
-          });
-          setItems(migrated);
-          setCachedData("grocery_items", migrated);
-          if (hadMigrations && currentUser) {
-            updateDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-              items: migrated,
-              lastUpdated: new Date().toISOString()
-            }).catch(console.error);
-          }
-        } else {
-          await setDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-            items: [],
-            lastUpdated: new Date().toISOString()
-          });
-          setCachedData("grocery_items", []);
-        }
-
-        if (pantrySnap.exists()) {
-          const pItems: PantryItem[] = pantrySnap.data().items || [];
-          const low = pItems.filter(p => getStockStatus(p) !== "in_stock");
-          setLowPantryItems(low);
-        }
+        setItems(loadedGroc);
+        setLowPantryItems(loadedPantry.filter(p => getStockStatus(p) !== "in_stock"));
       } catch (err) {
         console.error("Error fetching groceries & pantry:", err);
       } finally {
@@ -132,7 +98,7 @@ export default function Groceries() {
     if (unadded.length === 0) return;
 
     const toAdd = unadded.map(p => ({
-      id: Date.now().toString() + Math.random().toString(36).substring(2, 6),
+      id: createClientId(),
       name: p.name,
       category: p.category || "Other",
       purchased: false,
@@ -144,13 +110,9 @@ export default function Groceries() {
 
   const saveItems = async (newItems: GroceryItem[]) => {
     setItems(newItems);
-    setCachedData("grocery_items", newItems);
     if (!currentUser) return;
     try {
-      await updateDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-        items: newItems,
-        lastUpdated: new Date().toISOString()
-      });
+      await saveGroceryItems(currentUser.uid, newItems);
     } catch (err) {
       console.error("Error saving groceries:", err);
     }
@@ -165,7 +127,7 @@ export default function Groceries() {
     // Fast synchronous classification (<1ms)
     const parsed = fastClassifyFood(inputStr);
 
-    const addedId = Date.now().toString();
+    const addedId = createClientId();
     const item: GroceryItem = {
       id: addedId,
       name: parsed.name || inputStr,
@@ -185,12 +147,8 @@ export default function Groceries() {
         if (aiResult && aiResult.category !== "Other") {
           setItems(prev => {
             const refined = prev.map(it => it.id === addedId ? { ...it, category: aiResult.category, name: aiResult.name || it.name } : it);
-            setCachedData("grocery_items", refined);
             if (currentUser) {
-              updateDoc(doc(db, "users", currentUser.uid, "groceries", "current"), {
-                items: refined,
-                lastUpdated: new Date().toISOString()
-              }).catch(console.error);
+              saveGroceryItems(currentUser.uid, refined).catch(console.error);
             }
             return refined;
           });
@@ -223,7 +181,6 @@ export default function Groceries() {
     setShowClearConfirm(false);
   };
 
-  // Transfer all purchased items to Pantry (with Gemini realistic retail quantity & unit inference)
   const transferPurchasedToPantry = async () => {
     if (!currentUser || isTransferringAll) return;
     const purchasedItems = items.filter(i => i.purchased);
@@ -231,51 +188,14 @@ export default function Groceries() {
 
     setIsTransferringAll(true);
     try {
-      const [snap, aiClassifiedMap] = await Promise.all([
-        getDoc(doc(db, "users", currentUser.uid, "pantry", "current")),
-        batchClassifyForPantryWithAI(purchasedItems.map(i => i.name)),
-      ]);
-      const currentPantry: PantryItem[] = snap.exists() ? (snap.data().items || []) : [];
-
-      let updatedPantry = [...currentPantry];
-      purchasedItems.forEach(pItem => {
-        const aiEntry = aiClassifiedMap[pItem.name] || fastClassifyFood(pItem.name, 1, "pcs");
-        const addQty = aiEntry.quantity || 1;
-        const addUnit = aiEntry.unit || "pcs";
-        const resolvedName = aiEntry.name || pItem.name;
-        const cat = pItem.category && pItem.category !== "Other" ? pItem.category : aiEntry.category;
-
-        const existingIdx = updatedPantry.findIndex(
-          p => p.name.toLowerCase() === resolvedName.toLowerCase() || p.name.toLowerCase() === pItem.name.toLowerCase()
-        );
-        if (existingIdx >= 0) {
-          updatedPantry[existingIdx] = {
-            ...updatedPantry[existingIdx],
-            quantity: (updatedPantry[existingIdx].quantity || 0) + addQty,
-            updatedAt: new Date().toISOString()
-          };
-        } else {
-          updatedPantry.unshift({
-            id: Date.now().toString() + Math.random().toString(36).substring(2, 6),
-            name: resolvedName,
-            category: cat,
-            quantity: addQty,
-            unit: addUnit,
-            updatedAt: new Date().toISOString()
-          });
-        }
-      });
-
-      await setDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-        items: updatedPantry,
-        lastUpdated: new Date().toISOString()
-      }, { merge: true });
-      setCachedData("pantry_items", updatedPantry);
-
-      // Remove purchased from groceries
       const remainingGroceries = items.filter(i => !i.purchased);
-      await saveItems(remainingGroceries);
-      showNotification(`Transferred ${purchasedItems.length} purchased item(s) to Pantry!`);
+      const { transferredCount } = await transferGroceriesToPantry(
+        currentUser.uid,
+        purchasedItems,
+        remainingGroceries
+      );
+      setItems(remainingGroceries);
+      showNotification(`Transferred ${transferredCount} purchased item(s) to Pantry!`);
     } catch (err) {
       console.error("Error transferring to pantry:", err);
       showNotification("Failed to transfer to pantry.");
@@ -284,23 +204,21 @@ export default function Groceries() {
     }
   };
 
-  // Transfer a single item to Pantry (with Gemini realistic quantity & unit inference)
   const transferSingleToPantry = async (item: GroceryItem) => {
     if (!currentUser || transferringId) return;
     setTransferringId(item.id);
     try {
-      const [snap, classified] = await Promise.all([
-        getDoc(doc(db, "users", currentUser.uid, "pantry", "current")),
+      const [currentPantry, classified] = await Promise.all([
+        getPantryItems(currentUser.uid),
         classifyFoodWithAI(item.name, 1, "pcs", { inferRealisticStock: true }),
       ]);
-      const currentPantry: PantryItem[] = snap.exists() ? (snap.data().items || []) : [];
 
       const addQty = classified.quantity || 1;
       const addUnit = classified.unit || "pcs";
       const resolvedName = classified.name || item.name;
       const cat = item.category && item.category !== "Other" ? item.category : classified.category;
 
-      let updatedPantry = [...currentPantry];
+      const updatedPantry = [...currentPantry];
       const existingIdx = updatedPantry.findIndex(
         p => p.name.toLowerCase() === resolvedName.toLowerCase() || p.name.toLowerCase() === item.name.toLowerCase()
       );
@@ -312,7 +230,7 @@ export default function Groceries() {
         };
       } else {
         updatedPantry.unshift({
-          id: Date.now().toString(),
+          id: createClientId(),
           name: resolvedName,
           category: cat,
           quantity: addQty,
@@ -321,12 +239,7 @@ export default function Groceries() {
         });
       }
 
-      await setDoc(doc(db, "users", currentUser.uid, "pantry", "current"), {
-        items: updatedPantry,
-        lastUpdated: new Date().toISOString()
-      }, { merge: true });
-      setCachedData("pantry_items", updatedPantry);
-
+      await savePantryItems(currentUser.uid, updatedPantry);
       saveItems(items.filter(i => i.id !== item.id));
       showNotification(`Added ${addQty} ${addUnit} "${resolvedName}" to Pantry!`);
     } catch (err) {

@@ -1,4 +1,5 @@
-import { type PantryItem, type StockStatus, getStockStatus } from "@/pages/dashboard/Pantry";
+import type { PantryItem, StockStatus } from "@/types/pantry";
+import { getStockStatus } from "@/lib/pantryHelpers";
 
 export type ParsedIngredient = {
   raw: string;

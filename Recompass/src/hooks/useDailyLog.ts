@@ -1,0 +1,405 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCachedData } from "@/lib/dataCache";
+import {
+  formatRelativeDateLabel,
+  getLocalDateStr,
+  isValidDateStr,
+  parseLocalDateStr,
+} from "@/lib/dateUtils";
+import { cleanFoodName, parseCustomFoodInput, sanitizeMacros } from "@/lib/portionClassifier";
+import {
+  EMPTY_DAY_LOG,
+  analyzePlatePhotoAI,
+  estimateFoodMacrosAI,
+  getDailyLog,
+  recalculateDayTotals,
+  saveDailyLog,
+} from "@/services/logService";
+import { isDemoModeActive } from "@/services/demoStore";
+import type { DayLog, MacroEntry, MealType, StapleMeal } from "@/types/nutrition";
+import type { MealPlan } from "@/types/menu";
+
+export interface PhotoAnalysisPromptState {
+  mealType: MealType;
+  items: any[];
+  hasMenu: boolean;
+  menuItems: string[];
+}
+
+export function sanitizeLogEntries(rawLog: DayLog): DayLog {
+  const sanitizeList = (list: MacroEntry[] = []) =>
+    (list || []).map(entry => {
+      if (entry && entry.quantity && (entry.quantity.length > 25 || entry.quantity.includes(","))) {
+        return { ...entry, quantity: "1 serving" };
+      }
+      return entry;
+    });
+
+  return {
+    date: rawLog.date,
+    breakfast: sanitizeList(rawLog.breakfast),
+    lunch: sanitizeList(rawLog.lunch),
+    dinner: sanitizeList(rawLog.dinner),
+    snacks: sanitizeList(rawLog.snacks),
+    totals: rawLog.totals,
+  };
+}
+
+export function useDailyLog(
+  uid: string | undefined,
+  dateParam: string | null,
+  onDateParamChange: (date: string) => void,
+  showToast: (msg: string, tone?: "success" | "warning", duration?: number) => void
+) {
+  const today = getLocalDateStr();
+  const resolvedDateFromParam = isValidDateStr(dateParam) && dateParam <= today ? dateParam : today;
+
+  const [manualDate, setManualDate] = useState<string | null>(null);
+  const selectedDate = dateParam ? resolvedDateFromParam : manualDate || today;
+
+  const selectedDateRef = useRef<string>(selectedDate);
+  useEffect(() => {
+    selectedDateRef.current = selectedDate;
+  }, [selectedDate]);
+
+  const cachedInitial = !isDemoModeActive()
+    ? getCachedData<DayLog>("daily_log_" + selectedDate)
+    : null;
+
+  const [log, setLog] = useState<DayLog>(() =>
+    cachedInitial ? sanitizeLogEntries(cachedInitial) : EMPTY_DAY_LOG
+  );
+  const [loading, setLoading] = useState(!cachedInitial);
+  const [dateLoading, setDateLoading] = useState(false);
+  const [estimating, setEstimating] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState<MealType | null>(null);
+  const [loggingStapleKey, setLoggingStapleKey] = useState<string | null>(null);
+  const [photoItems, setPhotoItems] = useState<PhotoAnalysisPromptState | null>(null);
+
+  const selectedDateObj = useMemo(() => parseLocalDateStr(selectedDate), [selectedDate]);
+  const dayName = useMemo(
+    () => selectedDateObj.toLocaleDateString("en-US", { weekday: "long" }),
+    [selectedDateObj]
+  );
+  const relativeDateLabel = useMemo(
+    () => formatRelativeDateLabel(selectedDate, today),
+    [selectedDate, today]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const targetDate = selectedDate;
+
+    Promise.resolve().then(async () => {
+      if (cancelled) return;
+      if (!uid) {
+        setLoading(false);
+        return;
+      }
+
+      const cached = !isDemoModeActive() ? getCachedData<DayLog>("daily_log_" + targetDate) : null;
+      if (cached) {
+        setLog(sanitizeLogEntries(cached));
+        setDateLoading(false);
+      } else {
+        setLog(EMPTY_DAY_LOG);
+        setDateLoading(true);
+      }
+
+      try {
+        const fetched = await getDailyLog(uid, targetDate);
+        if (cancelled || targetDate !== selectedDateRef.current) return;
+        setLog(sanitizeLogEntries(fetched));
+      } catch (err) {
+        console.error("[useDailyLog] Load failed:", err);
+      } finally {
+        if (!cancelled && targetDate === selectedDateRef.current) {
+          setDateLoading(false);
+        }
+        if (!cancelled) setLoading(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, selectedDate]);
+
+  const selectDate = useCallback(
+    (nextDate: string) => {
+      if (!isValidDateStr(nextDate) || nextDate > today) return;
+      setPhotoItems(null);
+      setManualDate(nextDate);
+      selectedDateRef.current = nextDate;
+      onDateParamChange(nextDate);
+    },
+    [today, onDateParamChange]
+  );
+
+  const persist = useCallback(
+    async (nextLog: DayLog, targetDate: string = selectedDateRef.current) => {
+      if (!uid) return;
+      await saveDailyLog(uid, targetDate, nextLog);
+    },
+    [uid]
+  );
+
+  const logWithQuantity = useCallback(
+    async (
+      mealType: MealType,
+      foodName: string,
+      quantity: string,
+      isCustom = false,
+      precalculatedMacros?: {
+        calories: number;
+        protein: number;
+        carbs: number;
+        fats: number;
+        name?: string;
+      }
+    ) => {
+      if (dateLoading) return;
+      const targetDate = selectedDateRef.current;
+      const baseLog = log;
+      let finalFood = foodName;
+      let finalQty = quantity;
+
+      if (isCustom && !finalQty) {
+        const parsed = parseCustomFoodInput(foodName);
+        if (parsed.quantity) {
+          finalQty = parsed.quantity;
+          finalFood = parsed.foodName;
+        }
+      }
+
+      if (precalculatedMacros && precalculatedMacros.calories > 0) {
+        const cleanName = precalculatedMacros.name || finalFood;
+        const { name: _omit, ...macroValues } = precalculatedMacros;
+        const entry: MacroEntry = {
+          id: Date.now().toString(),
+          name: cleanName.toUpperCase(),
+          quantity: finalQty || "1 serving",
+          loggedAt: new Date().toISOString(),
+          ...macroValues,
+        };
+        const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+        if (targetDate === selectedDateRef.current) setLog(newLog);
+        persist(newLog, targetDate).catch(console.error);
+        return;
+      }
+
+      setEstimating(mealType + ":" + foodName);
+      try {
+        const macros = await estimateFoodMacrosAI(finalFood, finalQty, isCustom);
+        const cleanName = macros.name || finalFood;
+        const entry: MacroEntry = {
+          id: Date.now().toString(),
+          name: cleanName.toUpperCase(),
+          quantity: finalQty || "1 serving",
+          calories: macros.calories,
+          protein: macros.protein,
+          carbs: macros.carbs,
+          fats: macros.fats,
+          loggedAt: new Date().toISOString(),
+        };
+        const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+        if (targetDate === selectedDateRef.current) setLog(newLog);
+        await persist(newLog, targetDate);
+      } catch (e: any) {
+        console.error("[useDailyLog.logWithQuantity] Error:", e);
+        if (e?.message === "INVALID_FOOD") {
+          showToast("Couldn't recognize that as food. Try being more specific!", "warning", 3500);
+        } else {
+          showToast("Couldn't reach Gemini to estimate macros. Please try again.", "warning", 3500);
+        }
+      } finally {
+        setEstimating(null);
+      }
+    },
+    [dateLoading, log, persist, showToast]
+  );
+
+  const updateItem = useCallback(
+    async (mealType: MealType, updated: MacroEntry) => {
+      if (dateLoading) return;
+      const targetDate = selectedDateRef.current;
+      const newLog = {
+        ...log,
+        [mealType]: (log[mealType] || []).map(i => (i.id === updated.id ? updated : i)),
+      };
+      setLog(newLog);
+      await persist(newLog, targetDate);
+    },
+    [dateLoading, log, persist]
+  );
+
+  const removeItem = useCallback(
+    async (mealType: MealType, id: string) => {
+      if (dateLoading) return;
+      const targetDate = selectedDateRef.current;
+      const newLog = { ...log, [mealType]: (log[mealType] || []).filter(i => i.id !== id) };
+      setLog(newLog);
+      await persist(newLog, targetDate);
+    },
+    [dateLoading, log, persist]
+  );
+
+  const logStaple = useCallback(
+    async (targetMeal: MealType, staple: StapleMeal) => {
+      if (dateLoading) return;
+      const targetDate = selectedDateRef.current;
+      const logKey = `${targetMeal}:${staple.id}`;
+      setLoggingStapleKey(logKey);
+      try {
+        const entry: MacroEntry = {
+          id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+          name: staple.name,
+          quantity: staple.portionSize || "1 serving",
+          calories: staple.calories,
+          protein: staple.protein,
+          carbs: staple.carbs,
+          fats: staple.fats,
+          loggedAt: new Date().toISOString(),
+        };
+        const newLog = { ...log, [targetMeal]: [...(log[targetMeal] || []), entry] };
+        if (targetDate === selectedDateRef.current) setLog(newLog);
+        await persist(newLog, targetDate);
+        showToast(
+          `Logged ${staple.name} to ${targetMeal.charAt(0).toUpperCase() + targetMeal.slice(1)}`,
+          "success",
+          2400
+        );
+      } catch (err) {
+        console.error("[useDailyLog.logStaple] Error:", err);
+        showToast("Failed to log staple. Please try again.", "warning", 3000);
+      } finally {
+        setLoggingStapleKey(null);
+      }
+    },
+    [dateLoading, log, persist, showToast]
+  );
+
+  const handlePhotoSelect = useCallback(
+    (mealType: MealType, file: File, menu: MealPlan | null) => {
+      setAnalyzing(mealType);
+      const slotMenuRaw =
+        mealType !== "snacks" && menu
+          ? menu[mealType] || []
+          : menu
+          ? [...(menu.breakfast || []), ...(menu.lunch || []), ...(menu.dinner || [])]
+          : [];
+      const expectedMenuItems = Array.from(new Set(slotMenuRaw.map(cleanFoodName).filter(Boolean)));
+
+      const runAnalysis = async (base64: string, mimeType: string) => {
+        try {
+          const result = await analyzePlatePhotoAI(base64, mimeType, {
+            mealType,
+            dayName,
+            menuItems: expectedMenuItems,
+          });
+          if (result.items && result.items.length > 0) {
+            setPhotoItems({
+              mealType,
+              items: result.items,
+              hasMenu: expectedMenuItems.length > 0,
+              menuItems: expectedMenuItems,
+            });
+          } else {
+            showToast(
+              "No food detected in this photo. Please upload a clear photo of your meal or plate!",
+              "warning",
+              4500
+            );
+          }
+        } catch (err) {
+          console.error("[useDailyLog.handlePhotoSelect] Error:", err);
+          showToast("Failed to analyze image. Please try again with a clearer photo!", "warning", 4500);
+        } finally {
+          setAnalyzing(null);
+        }
+      };
+
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        const maxDim = 768;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressed = canvas.toDataURL("image/jpeg", 0.75);
+          runAnalysis(compressed.split(",")[1], "image/jpeg");
+        } else {
+          const reader = new FileReader();
+          reader.onload = ev =>
+            runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
+          reader.readAsDataURL(file);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        const reader = new FileReader();
+        reader.onload = ev =>
+          runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
+        reader.readAsDataURL(file);
+      };
+      img.src = objectUrl;
+    },
+    [dayName, showToast]
+  );
+
+  const confirmPhotoItems = useCallback(
+    async (items: any[]) => {
+      if (!photoItems || dateLoading) return;
+      const targetDate = selectedDateRef.current;
+      const { mealType } = photoItems;
+      const entries: MacroEntry[] = items.map(item => ({
+        id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+        name: String(item.name || "MEAL").trim().toUpperCase(),
+        quantity: item.quantity || "1 serving",
+        loggedAt: new Date().toISOString(),
+        ...sanitizeMacros({
+          calories: Number(item.calories) || 0,
+          protein: Number(item.protein) || 0,
+          carbs: Number(item.carbs) || 0,
+          fats: Number(item.fats) || 0,
+        }),
+      }));
+      const newLog = { ...log, [mealType]: [...(log[mealType] || []), ...entries] };
+      setLog(newLog);
+      setPhotoItems(null);
+      await persist(newLog, targetDate);
+    },
+    [photoItems, dateLoading, log, persist]
+  );
+
+  const totals = useMemo(() => recalculateDayTotals(log), [log]);
+
+  return {
+    today,
+    selectedDate,
+    isViewingToday: selectedDate === today,
+    dayName,
+    relativeDateLabel,
+    log,
+    totals,
+    loading,
+    dateLoading,
+    estimating,
+    analyzing,
+    loggingStapleKey,
+    photoItems,
+    setPhotoItems,
+    selectDate,
+    logWithQuantity,
+    updateItem,
+    removeItem,
+    logStaple,
+    handlePhotoSelect,
+    confirmPhotoItems,
+  };
+}

@@ -1,25 +1,24 @@
-/**
- * Robust date and meal-time utilities for Recompass.
- * Ensures consistent local timezone handling without UTC day-shift bugs.
- */
+export type MealSlot = "breakfast" | "lunch" | "dinner" | "snacks";
 
-export function getLocalDateStr(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
+export function getLocalDateStr(d: Date = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
 
-export function parseLocalDateStr(dateStr: string): Date {
-  const parts = dateStr.split("-").map(Number);
-  if (parts.length !== 3 || parts.some(isNaN)) return new Date();
-  return new Date(parts[0], parts[1] - 1, parts[2]);
+export function isValidDateStr(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T12:00:00");
+  return !Number.isNaN(parsed.getTime()) && getLocalDateStr(parsed) === value;
 }
 
-export function isValidDateStr(dateStr: string | null | undefined): dateStr is string {
-  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
-  const parsed = parseLocalDateStr(dateStr);
-  return !isNaN(parsed.getTime()) && getLocalDateStr(parsed) === dateStr;
+export function parseLocalDateStr(dateStr: string): Date {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const d = new Date(dateStr + "T12:00:00");
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date();
 }
 
 export function shiftLocalDateStr(dateStr: string, deltaDays: number): string {
@@ -28,30 +27,38 @@ export function shiftLocalDateStr(dateStr: string, deltaDays: number): string {
   return getLocalDateStr(d);
 }
 
-export function formatRelativeDateLabel(dateStr: string, today: string = getLocalDateStr()): string {
-  if (dateStr === today) return "Today";
-  if (dateStr === shiftLocalDateStr(today, -1)) return "Yesterday";
-  return parseLocalDateStr(dateStr).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+export function formatRelativeDateLabel(dateStr: string, todayStr: string = getLocalDateStr()): string {
+  if (dateStr === todayStr) return "Today";
+  if (dateStr === shiftLocalDateStr(todayStr, -1)) return "Yesterday";
+  const d = parseLocalDateStr(dateStr);
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 }
 
-export function getCurrentUpcomingMeal(): "breakfast" | "lunch" | "dinner" {
-  const now = new Date();
-  const time = now.getHours() + now.getMinutes() / 60;
-  // From midnight (00:00) until 11:00 AM, the next/current meal is Breakfast
-  if (time < 11) return "breakfast";
-  // From 11:00 AM until 4:30 PM (16.5), the meal is Lunch
-  if (time < 16.5) return "lunch";
-  // From 4:30 PM until 11:59 PM, the meal is Dinner
+export function getCurrentUpcomingMeal(now: Date = new Date()): MealSlot {
+  const hour = now.getHours();
+  if (hour < 10) return "breakfast";
+  if (hour < 15) return "lunch";
+  if (hour < 18) return "snacks";
   return "dinner";
 }
 
-export function getCurrentMealIndex(): number {
-  const meal = getCurrentUpcomingMeal();
-  if (meal === "breakfast") return 0;
-  if (meal === "lunch") return 1;
+export function getCurrentMealIndex(now: Date = new Date()): 0 | 1 | 2 {
+  const hour = now.getHours();
+  if (hour < 11) return 0;
+  if (hour < 16) return 1;
   return 2;
+}
+
+export function getTodayDayName(d: Date = new Date()): string {
+  return d.toLocaleDateString("en-US", { weekday: "long" });
+}
+
+export function getRecentDateStrings(count = 7): string[] {
+  const out: string[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    out.push(getLocalDateStr(d));
+  }
+  return out;
 }

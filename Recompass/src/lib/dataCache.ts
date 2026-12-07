@@ -2,14 +2,21 @@
 const memoryCache = new Map<string, { data: any; timestamp: number }>();
 const CACHE_PREFIX = "recompass_cache_";
 
+const USER_LOCAL_PREFIXES = [
+  CACHE_PREFIX,
+  "recompass_",
+  "pantry_sort_",
+  "groceries_sort_",
+];
+
+const USER_SESSION_PREFIXES = ["recompass_", "daily_guidance_", "compass_"];
+
 export function getCachedData<T>(key: string, maxAgeMs = 1000 * 60 * 30): T | null {
-  // 1. Check in-memory cache first (instant)
   const mem = memoryCache.get(key);
   if (mem && Date.now() - mem.timestamp < maxAgeMs) {
     return mem.data as T;
   }
 
-  // 2. Check localStorage (fast sync)
   try {
     const raw = localStorage.getItem(CACHE_PREFIX + key);
     if (raw) {
@@ -19,8 +26,8 @@ export function getCachedData<T>(key: string, maxAgeMs = 1000 * 60 * 30): T | nu
         return parsed.data as T;
       }
     }
-  } catch (e) {
-    // Ignore storage parse errors
+  } catch {
+    // Ignore malformed storage entries
   }
 
   return null;
@@ -31,8 +38,8 @@ export function setCachedData<T>(key: string, data: T): void {
   memoryCache.set(key, { data, timestamp });
   try {
     localStorage.setItem(CACHE_PREFIX + key, JSON.stringify({ data, timestamp }));
-  } catch (e) {
-    // Quota exceeded or private browsing
+  } catch {
+    // Ignore storage quota or private browsing errors
   }
 }
 
@@ -40,29 +47,36 @@ export function clearCachedData(key: string): void {
   memoryCache.delete(key);
   try {
     localStorage.removeItem(CACHE_PREFIX + key);
-  } catch (e) {
-    // Ignore
+  } catch {
+    // Ignore storage removal errors
   }
 }
 
 export function clearAllCachedData(): void {
   memoryCache.clear();
   try {
-    const keysToRemove: string[] = [];
+    const localKeys: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (
-        k &&
-        (k.startsWith(CACHE_PREFIX) ||
-          (k.startsWith("recompass_") &&
-            !k.startsWith("recompass_saved_recipes_") &&
-            !k.startsWith("recompass_custom_gear_")))
-      ) {
-        keysToRemove.push(k);
+      if (k && USER_LOCAL_PREFIXES.some(prefix => k.startsWith(prefix))) {
+        localKeys.push(k);
       }
     }
-    keysToRemove.forEach((k) => localStorage.removeItem(k));
-  } catch (e) {
-    // Ignore
+    localKeys.forEach(k => localStorage.removeItem(k));
+  } catch {
+    // Ignore localStorage cleanup errors
+  }
+
+  try {
+    const sessionKeys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && USER_SESSION_PREFIXES.some(prefix => k.startsWith(prefix))) {
+        sessionKeys.push(k);
+      }
+    }
+    sessionKeys.forEach(k => sessionStorage.removeItem(k));
+  } catch {
+    // Ignore sessionStorage cleanup errors
   }
 }

@@ -1,25 +1,34 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
-import { Link } from "react-router-dom";
-import { 
-  ArrowRight, 
-  Compass, 
-  UtensilsCrossed, 
-  Camera, 
-  Package, 
-  CheckCircle2, 
-  XCircle, 
-  ChevronDown, 
-  Zap, 
-  Sun, 
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "@/hooks/useAuth";
+import {
+  ArrowRight,
+  Compass,
+  UtensilsCrossed,
+  Camera,
+  Package,
+  CheckCircle2,
+  XCircle,
+  ChevronDown,
+  Zap,
+  Sun,
   TrendingUp,
   Menu,
-  X
+  X,
+  Sparkles
 } from "lucide-react";
 
 export default function Landing() {
   const [openFaq, setOpenFaq] = useState<number | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { enterDemoMode } = useAuth();
+  const navigate = useNavigate();
+
+  const handleTryDemo = () => {
+    enterDemoMode();
+    navigate("/app");
+  };
 
   const toggleFaq = (idx: number) => {
     setOpenFaq(openFaq === idx ? null : idx);
@@ -141,6 +150,16 @@ export default function Landing() {
               </a>
             </nav>
             <div className="pt-2 border-t border-white/[0.06] flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleTryDemo();
+                }}
+                className="w-full py-2.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold text-center hover:bg-emerald-500/25 transition-all"
+              >
+                Try Sample Demo
+              </button>
               <Link 
                 to="/signup"
                 className="w-full py-2.5 rounded-full bg-white text-black text-xs font-bold text-center hover:bg-neutral-200 transition-all shadow-sm"
@@ -188,9 +207,17 @@ export default function Landing() {
             <span>Start Tracking Free</span>
             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
           </Link>
+          <button
+            type="button"
+            onClick={handleTryDemo}
+            className="w-full sm:w-auto px-7 py-3.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Try Sample Demo</span>
+          </button>
           <Link
             to="/login"
-            className="w-full sm:w-auto px-7 py-3.5 rounded-full bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] hover:border-white/[0.14] text-white/80 hover:text-white font-semibold text-xs uppercase tracking-wider transition-all flex items-center justify-center"
+            className="w-full sm:w-auto px-6 py-3.5 rounded-full bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] hover:border-white/[0.14] text-white/80 hover:text-white font-semibold text-xs uppercase tracking-wider transition-all flex items-center justify-center"
           >
             Sign In
           </Link>

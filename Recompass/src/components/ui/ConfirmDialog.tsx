@@ -40,6 +40,9 @@ export function ConfirmDialog({
 
   return createPortal(
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       className="fixed inset-0 z-[9999] flex items-center justify-center p-4"
       onClick={onCancel}
     >
@@ -54,7 +57,9 @@ export function ConfirmDialog({
       >
         {/* Close button */}
         <button
+          type="button"
           onClick={onCancel}
+          aria-label="Close dialog"
           className="absolute top-4 right-4 w-8 h-8 rounded-lg text-white/40 hover:text-white hover:bg-white/10 flex items-center justify-center transition-all"
         >
           <X className="w-4 h-4" />

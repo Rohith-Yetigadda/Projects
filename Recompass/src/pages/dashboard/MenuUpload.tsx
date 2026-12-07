@@ -1,13 +1,10 @@
 import { useState, useRef } from "react";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { doc, setDoc } from "firebase/firestore";
+import { useAuth } from "@/hooks/useAuth";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { X, Check, Loader2, ImagePlus, ChevronRight, Plus, FileText, Sparkles, Coffee, Sun, Moon } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { clearCachedData } from "@/lib/dataCache";
-import { getLocalDateStr } from "@/lib/dateUtils";
+import { extractWeeklyMenuAI, saveExtractedMenu } from "@/services/menuService";
 
 type MealPlan = {
   day: string;
@@ -142,29 +139,9 @@ export default function MenuUpload() {
     setError("");
 
     try {
-      const res = await fetch("/api/compass", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "extract_menu",
-          payload: {
-            files: files.map(f => ({ base64: f.base64, mimeType: f.mimeType }))
-          }
-        })
-      });
-
-      if (!res.ok) {
-        let errStr = "Failed to extract menu.";
-        try {
-          const errData = await res.json();
-          errStr = errData.details || errData.error || errStr;
-        } catch(e) {
-           errStr += ` Server status: ${res.status}`;
-        }
-        throw new Error(errStr);
-      }
-      
-      const data = await res.json();
+      const data = await extractWeeklyMenuAI(
+        files.map(f => ({ base64: f.base64, mimeType: f.mimeType }))
+      );
       if (data.menu && Array.isArray(data.menu)) {
         // Run cleaning rule to eliminate any "-1pc" or portion string from food titles
         const cleaned: MealPlan[] = data.menu.map((d: MealPlan) => ({
@@ -223,7 +200,6 @@ export default function MenuUpload() {
     if (!currentUser || !extractedMenu) return;
     setIsExtracting(true);
     try {
-      const menuId = getLocalDateStr();
       const finalized = extractedMenu.map(d => ({
         day: d.day,
         breakfast: d.breakfast.map(cleanFoodName).filter(Boolean),
@@ -231,22 +207,9 @@ export default function MenuUpload() {
         dinner: d.dinner.map(cleanFoodName).filter(Boolean),
       }));
 
-      // Save confirmed weekly timetable to Firestore
-      await setDoc(doc(db, "users", currentUser.uid, "menus", menuId), {
-        startDate: new Date().toISOString(),
-        status: "confirmed",
-        uploadedAt: new Date().toISOString(),
-        extractedData: finalized,
-      });
-
-      clearCachedData("saved_mess_menu");
-      clearCachedData("weekly_menu_all");
-      finalized.forEach(d => {
-        if (d.day) clearCachedData("weekly_menu_" + d.day);
-      });
-
+      await saveExtractedMenu(currentUser.uid, new Date().toISOString(), finalized);
       navigate("/app/week");
-    } catch (err: any) {
+    } catch {
       setError("Failed to save menu.");
     } finally {
       setIsExtracting(false);

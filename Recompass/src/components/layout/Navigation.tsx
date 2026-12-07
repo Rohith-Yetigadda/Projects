@@ -1,9 +1,8 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
 import { NavLink, useNavigate, Link } from "react-router-dom";
-import { signOut } from "firebase/auth";
-import { auth } from "@/lib/firebase/config";
-import { useAuth } from "@/contexts/AuthContext";
+import { useAuth } from "@/hooks/useAuth";
+import { signOutFirebaseUser } from "@/services/authService";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
   Home,
@@ -34,11 +33,15 @@ const navItems = [
 
 export function Sidebar() {
   const navigate = useNavigate();
-  const { userProfile } = useAuth();
+  const { userProfile, isDemo, exitDemoMode } = useAuth();
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
 
   const handleLogout = async () => {
-    await signOut(auth);
+    if (isDemo) {
+      exitDemoMode();
+    } else {
+      await signOutFirebaseUser();
+    }
     navigate("/login");
   };
 
@@ -132,12 +135,16 @@ const mobileNav = [
 
 export function MobileHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const { userProfile } = useAuth();
+  const { userProfile, isDemo, exitDemoMode } = useAuth();
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const navigate = useNavigate();
 
   const handleLogout = async () => {
-    await signOut(auth);
+    if (isDemo) {
+      exitDemoMode();
+    } else {
+      await signOutFirebaseUser();
+    }
     navigate("/login");
   };
 

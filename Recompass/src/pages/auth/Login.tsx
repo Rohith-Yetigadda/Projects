@@ -1,11 +1,9 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
-import { signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, sendPasswordResetEmail } from "firebase/auth";
-import { auth, db } from "@/lib/firebase/config";
-import { doc, getDoc, setDoc } from "firebase/firestore";
 import { useNavigate, Navigate, Link } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
-import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2, CheckCircle2 } from "lucide-react";
+import { useAuth } from "@/hooks/useAuth";
+import { sendResetPasswordEmail, signInWithEmail, signInWithGoogleProvider } from "@/services/authService";
+import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2, CheckCircle2, Sparkles } from "lucide-react";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -17,8 +15,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
-  const { currentUser, userProfile } = useAuth();
-  const provider = new GoogleAuthProvider();
+  const { currentUser, userProfile, enterDemoMode } = useAuth();
 
   // If already logged in, redirect to app or onboarding
   if (currentUser) {
@@ -34,14 +31,8 @@ export default function Login() {
     try {
       setError("");
       setLoading(true);
-      const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const profRef = doc(db, "users", userCredential.user.uid, "profile", "main");
-      const profSnap = await getDoc(profRef);
-      if (!profSnap.exists() || !profSnap.data()?.onboardingComplete) {
-        navigate("/onboarding");
-      } else {
-        navigate("/app");
-      }
+      const { onboardingComplete } = await signInWithEmail(email, password);
+      navigate(onboardingComplete ? "/app" : "/onboarding");
     } catch (err: any) {
       console.error("Login error:", err);
       if (err.code === "auth/invalid-credential" || err.code === "auth/user-not-found" || err.code === "auth/wrong-password") {
@@ -62,22 +53,8 @@ export default function Login() {
     try {
       setError("");
       setGoogleLoading(true);
-      const result = await signInWithPopup(auth, provider);
-      const profRef = doc(db, "users", result.user.uid, "profile", "main");
-      const profSnap = await getDoc(profRef);
-      if (!profSnap.exists()) {
-        await setDoc(profRef, {
-          name: result.user.displayName || "Student",
-          email: result.user.email || "",
-          onboardingComplete: false,
-          createdAt: new Date().toISOString(),
-        });
-        navigate("/onboarding");
-      } else if (!profSnap.data()?.onboardingComplete) {
-        navigate("/onboarding");
-      } else {
-        navigate("/app");
-      }
+      const { onboardingComplete } = await signInWithGoogleProvider();
+      navigate(onboardingComplete ? "/app" : "/onboarding");
     } catch (err: any) {
       if (err.code !== "auth/popup-closed-by-user") {
         if (err.code === "auth/permission-denied-on-the-service" || String(err.message || "").includes("permission-denied-on-the-service")) {
@@ -101,7 +78,7 @@ export default function Login() {
     }
     try {
       setResetLoading(true);
-      await sendPasswordResetEmail(auth, trimmed);
+      await sendResetPasswordEmail(trimmed);
       setResetNotice(`Password reset email sent to ${trimmed}. Check your inbox or spam folder.`);
     } catch (err: any) {
       if (err.code === "auth/user-not-found") {
@@ -252,6 +229,19 @@ export default function Login() {
               )}
             </button>
           </form>
+
+          {/* Interactive Demo Sandbox */}
+          <button
+            type="button"
+            onClick={() => {
+              enterDemoMode();
+              navigate("/app");
+            }}
+            className="w-full h-10 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 transition-all"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Try Sample Demo (No Sign-Up)</span>
+          </button>
 
           {/* Footer inside card */}
           <div className="pt-4 border-t border-white/[0.06] text-center text-xs text-white/50">

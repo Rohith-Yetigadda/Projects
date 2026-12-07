@@ -1,9 +1,8 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
 import { useNavigate, Navigate, Link } from "react-router-dom";
-import { db } from "@/lib/firebase/config";
-import { doc, setDoc } from "firebase/firestore";
-import { useAuth } from "@/contexts/AuthContext";
+import { useAuth } from "@/hooks/useAuth";
+import { updateUserProfile } from "@/services/profileService";
 import { 
   Flame, 
   Dumbbell, 
@@ -84,18 +83,18 @@ export default function Onboarding() {
     setLoading(true);
     try {
       const parsedBf = data.bodyFat && data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
-      await setDoc(doc(db, "users", currentUser.uid, "profile", "main"), {
+      await updateUserProfile(currentUser.uid, {
         ...data,
         name: currentUser.displayName || "Student",
         email: currentUser.email || "",
         weight: parseFloat(data.weight) || 70,
         height: parseFloat(data.height) || 175,
-        age: parseInt(data.age) || 20,
+        age: parseInt(data.age, 10) || 20,
         gender: data.gender || "male",
         activity: data.activity || "moderate",
         bodyFat: parsedBf !== null && !isNaN(parsedBf) ? parsedBf : null,
         onboardingComplete: true,
-      }, { merge: true });
+      });
       await refreshProfile();
       navigate("/app");
     } catch (e: any) {

@@ -1,9 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
-import { db } from "@/lib/firebase/config";
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import { 
+import { useAuth } from "@/hooks/useAuth";
+import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, Cell
 } from "recharts";
@@ -11,13 +9,12 @@ import { TrendingUp, Activity, Flame, Sparkles, CheckCircle2, Pencil, Scale, Che
 import { getCachedData, setCachedData } from "@/lib/dataCache";
 import { getLocalDateStr } from "@/lib/dateUtils";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
-import {
-  AppleActivityRing,
-  APPLE_FITNESS_MACRO_PALETTES,
-  type RingData
-} from "@/components/ui/AppleActivityRing";
+import { isDemoModeActive } from "@/services/demoStore";
+import { getLogsForDates, getWeightHistory, recordWeightCheckin } from "@/services/progressService";
+import { AppleActivityRing } from "@/components/ui/AppleActivityRing";
+import { APPLE_FITNESS_MACRO_PALETTES, type RingData } from "@/lib/ringUtils";
 
-export type DailyProgressItem = {
+type DailyProgressItem = {
   date: string;
   dayName: string;
   dateStr: string;
@@ -29,16 +26,59 @@ export type DailyProgressItem = {
   rings: RingData[];
 };
 
-export type WeightEntry = {
+type WeightEntry = {
   date: string;
   label: string;
   weight: number;
 };
 
+function buildDayRings(
+  idx: number,
+  totals: { calories: number; protein: number; carbs: number; fats: number },
+  targets: { calories: number; protein: number; carbs: number; fats: number }
+): RingData[] {
+  return [
+    {
+      id: `ring_cal_${idx}`,
+      label: "Calories",
+      current: totals.calories,
+      target: targets.calories,
+      unit: "kcal",
+      ...APPLE_FITNESS_MACRO_PALETTES.calories,
+    },
+    {
+      id: `ring_pro_${idx}`,
+      label: "Protein",
+      current: totals.protein,
+      target: targets.protein,
+      unit: "g",
+      ...APPLE_FITNESS_MACRO_PALETTES.protein,
+    },
+    {
+      id: `ring_carb_${idx}`,
+      label: "Carbs",
+      current: totals.carbs,
+      target: targets.carbs,
+      unit: "g",
+      ...APPLE_FITNESS_MACRO_PALETTES.carbs,
+    },
+    {
+      id: `ring_fat_${idx}`,
+      label: "Fats",
+      current: totals.fats,
+      target: targets.fats,
+      unit: "g",
+      ...APPLE_FITNESS_MACRO_PALETTES.fats,
+    },
+  ];
+}
+
 export default function Progress() {
   const { currentUser, userProfile, refreshProfile } = useAuth();
-  const cachedProgress = getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>("progress_7_days_v2");
-  const cachedWeights = getCachedData<WeightEntry[]>("weight_history_v1");
+  const cachedProgress = !isDemoModeActive()
+    ? getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>("progress_7_days_v2")
+    : null;
+  const cachedWeights = !isDemoModeActive() ? getCachedData<WeightEntry[]>("weight_history_v1") : null;
   const [loading, setLoading] = useState(!cachedProgress);
   const [chartData, setChartData] = useState<DailyProgressItem[]>(cachedProgress?.chartData || []);
   const [targetCalories, setTargetCalories] = useState(cachedProgress?.targetCals || 2000);
@@ -97,18 +137,15 @@ export default function Progress() {
           dateItems.push({ dateStr, displayDate, dayName });
         }
 
-        // Fetch all 7 days + weight history in PARALLEL
-        const [weightSnap, ...snapshots] = await Promise.all([
-          getDoc(doc(db, "users", currentUser.uid, "weights", "history")),
-          ...dateItems.map(item => getDoc(doc(db, "users", currentUser.uid, "logs", item.dateStr))),
+        const [weightsRaw, dayLogs] = await Promise.all([
+          getWeightHistory(currentUser.uid),
+          getLogsForDates(currentUser.uid, dateItems.map(item => item.dateStr)),
         ]);
 
         if (!isMounted) return;
 
-        if (weightSnap.exists() && Array.isArray(weightSnap.data()?.entries)) {
-          const parsedWeights: WeightEntry[] = (weightSnap.data().entries as any[])
-            .filter(w => w?.date && typeof w?.weight === "number")
-            .sort((a, b) => a.date.localeCompare(b.date))
+        if (weightsRaw.length > 0) {
+          const parsedWeights: WeightEntry[] = weightsRaw
             .slice(-14)
             .map(w => ({
               date: w.date,
@@ -116,10 +153,8 @@ export default function Progress() {
               weight: Number(w.weight),
             }));
           setWeightHistory(parsedWeights);
-          setCachedData("weight_history_v1", parsedWeights);
-          if (parsedWeights.length > 0) {
-            setWeightInput(prev => prev || String(parsedWeights[parsedWeights.length - 1].weight));
-          }
+          if (!isDemoModeActive()) setCachedData("weight_history_v1", parsedWeights);
+          setWeightInput(prev => prev || String(parsedWeights[parsedWeights.length - 1].weight));
         } else if (userProfile?.weight) {
           const parsed = parseFloat(String(userProfile.weight));
           if (!isNaN(parsed) && parsed >= 30) {
@@ -130,137 +165,37 @@ export default function Progress() {
         let totalCals = 0;
         let totalPro = 0;
         let daysActive = 0;
+        const targetsObj = { calories: targetCals, protein: targetPro, carbs: targetCarbs, fats: targetFats };
 
-        const data: DailyProgressItem[] = snapshots.map((snap, idx) => {
+        const data: DailyProgressItem[] = dayLogs.map((lData, idx) => {
           const { displayDate, dayName, dateStr } = dateItems[idx];
-          if (snap.exists()) {
-            const lData = snap.data();
-            const allMeals = [
-              ...(lData.breakfast || []),
-              ...(lData.lunch || []),
-              ...(lData.dinner || []),
-              ...(lData.snacks || []),
-            ];
-            const cals = Number(lData.totals?.calories) || allMeals.reduce((s: number, it: any) => s + (Number(it.calories) || 0), 0);
-            const pro = Number(lData.totals?.protein) || allMeals.reduce((s: number, it: any) => s + (Number(it.protein) || 0), 0);
-            const carbs = Number(lData.totals?.carbs) || allMeals.reduce((s: number, it: any) => s + (Number(it.carbs) || 0), 0);
-            const fats = Number(lData.totals?.fats) || allMeals.reduce((s: number, it: any) => s + (Number(it.fats) || 0), 0);
-            if (cals > 0) {
-              totalCals += cals;
-              totalPro += pro;
-              daysActive++;
-            }
-
-            const rings: RingData[] = [
-              {
-                id: `ring_cal_${idx}`,
-                label: "Calories",
-                current: cals,
-                target: targetCals,
-                unit: "kcal",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.calories.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.calories.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.calories.trackColor,
-              },
-              {
-                id: `ring_pro_${idx}`,
-                label: "Protein",
-                current: pro,
-                target: targetPro,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.protein.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.protein.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.protein.trackColor,
-              },
-              {
-                id: `ring_carb_${idx}`,
-                label: "Carbs",
-                current: carbs,
-                target: targetCarbs,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.carbs.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.carbs.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.carbs.trackColor,
-              },
-              {
-                id: `ring_fat_${idx}`,
-                label: "Fats",
-                current: fats,
-                target: targetFats,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.fats.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.fats.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.fats.trackColor,
-              },
-            ];
-
-            return {
-              date: displayDate,
-              dayName,
-              dateStr,
-              calories: Math.round(cals),
-              target: targetCals,
-              protein: Math.round(pro),
-              carbs: Math.round(carbs),
-              fats: Math.round(fats),
-              rings,
-            };
-          } else {
-            const rings: RingData[] = [
-              {
-                id: `ring_cal_${idx}`,
-                label: "Calories",
-                current: 0,
-                target: targetCals,
-                unit: "kcal",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.calories.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.calories.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.calories.trackColor,
-              },
-              {
-                id: `ring_pro_${idx}`,
-                label: "Protein",
-                current: 0,
-                target: targetPro,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.protein.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.protein.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.protein.trackColor,
-              },
-              {
-                id: `ring_carb_${idx}`,
-                label: "Carbs",
-                current: 0,
-                target: targetCarbs,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.carbs.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.carbs.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.carbs.trackColor,
-              },
-              {
-                id: `ring_fat_${idx}`,
-                label: "Fats",
-                current: 0,
-                target: targetFats,
-                unit: "g",
-                gradientStart: APPLE_FITNESS_MACRO_PALETTES.fats.gradientStart,
-                gradientEnd: APPLE_FITNESS_MACRO_PALETTES.fats.gradientEnd,
-                trackColor: APPLE_FITNESS_MACRO_PALETTES.fats.trackColor,
-              },
-            ];
-
-            return {
-              date: displayDate,
-              dayName,
-              dateStr,
-              calories: 0,
-              target: targetCals,
-              protein: 0,
-              carbs: 0,
-              fats: 0,
-              rings,
-            };
+          const allMeals = [
+            ...(lData.breakfast || []),
+            ...(lData.lunch || []),
+            ...(lData.dinner || []),
+            ...(lData.snacks || []),
+          ];
+          const cals = Number(lData.totals?.calories) || allMeals.reduce((s, it) => s + (Number(it.calories) || 0), 0);
+          const pro = Number(lData.totals?.protein) || allMeals.reduce((s, it) => s + (Number(it.protein) || 0), 0);
+          const carbs = Number(lData.totals?.carbs) || allMeals.reduce((s, it) => s + (Number(it.carbs) || 0), 0);
+          const fats = Number(lData.totals?.fats) || allMeals.reduce((s, it) => s + (Number(it.fats) || 0), 0);
+          if (cals > 0) {
+            totalCals += cals;
+            totalPro += pro;
+            daysActive++;
           }
+
+          return {
+            date: displayDate,
+            dayName,
+            dateStr,
+            calories: Math.round(cals),
+            target: targetCals,
+            protein: Math.round(pro),
+            carbs: Math.round(carbs),
+            fats: Math.round(fats),
+            rings: buildDayRings(idx, { calories: cals, protein: pro, carbs, fats }, targetsObj),
+          };
         });
 
         const newStats = {
@@ -271,7 +206,9 @@ export default function Progress() {
 
         setChartData(data);
         setStats(newStats);
-        setCachedData("progress_7_days_v2", { chartData: data, stats: newStats, targetCals, targetPro });
+        if (!isDemoModeActive()) {
+          setCachedData("progress_7_days_v2", { chartData: data, stats: newStats, targetCals, targetPro });
+        }
       } catch (err) {
         console.error(err);
       } finally {
@@ -293,26 +230,19 @@ export default function Progress() {
     setWeightSaved(false);
     try {
       const todayDate = getLocalDateStr();
-      const todayLabel = new Date(todayDate + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
-      const rounded = Math.round(val * 10) / 10;
+      const updatedRaw = await recordWeightCheckin(
+        currentUser.uid,
+        todayDate,
+        val,
+        weightHistory.map(({ date, weight }) => ({ date, weight }))
+      );
+      const formatted: WeightEntry[] = updatedRaw.map(w => ({
+        date: w.date,
+        label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        weight: Number(w.weight),
+      }));
 
-      const filtered = weightHistory.filter(w => w.date !== todayDate);
-      const nextEntries = [...filtered, { date: todayDate, label: todayLabel, weight: rounded }]
-        .sort((a, b) => a.date.localeCompare(b.date))
-        .slice(-30);
-
-      await Promise.all([
-        setDoc(doc(db, "users", currentUser.uid, "weights", "history"), {
-          entries: nextEntries.map(({ date, weight }) => ({ date, weight })),
-          lastUpdated: new Date().toISOString(),
-        }, { merge: true }),
-        setDoc(doc(db, "users", currentUser.uid, "profile", "main"), {
-          weight: rounded,
-        }, { merge: true }),
-      ]);
-
-      setWeightHistory(nextEntries);
-      setCachedData("weight_history_v1", nextEntries);
+      setWeightHistory(formatted);
       await refreshProfile();
       setWeightSaved(true);
       setTimeout(() => setWeightSaved(false), 2500);
