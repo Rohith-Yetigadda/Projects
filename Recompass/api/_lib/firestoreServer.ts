@@ -1,5 +1,5 @@
 import { importPKCS8, SignJWT } from "jose";
-import type { VerifiedUser } from "./auth.ts";
+import type { VerifiedUser } from "./auth.js";
 
 export interface FirestoreRestContext {
   projectId: string;

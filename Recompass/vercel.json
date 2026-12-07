@@ -42,7 +42,8 @@
   "functions": {
     "api/compass.ts": {
       "maxDuration": 60,
-      "memory": 1024
+      "memory": 1024,
+      "includeFiles": "src/{shared,types,lib}/**"
     }
   }
 }

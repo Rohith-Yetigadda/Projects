@@ -1,4 +1,4 @@
-import { FOOD_CATEGORIES, type ClassifiedFood, type FoodCategory } from "../types/pantry.ts";
+import { FOOD_CATEGORIES, type ClassifiedFood, type FoodCategory } from "../types/pantry.js";
 
 // Ephemeral in-memory session cache (no localStorage/database persistence)
 const CLASSIFICATION_CACHE = new Map<string, ClassifiedFood>();

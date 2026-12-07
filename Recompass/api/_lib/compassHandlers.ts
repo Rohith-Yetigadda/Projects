@@ -1,13 +1,13 @@
 import type { Interactions } from "@google/genai";
-import type { VerifiedUser } from "./auth.ts";
-import { executeCompassCommandsFromText } from "./agentExecutor.ts";
+import type { VerifiedUser } from "./auth.js";
+import { executeCompassCommandsFromText } from "./agentExecutor.js";
 import {
   createGeminiClient,
   getApiKey,
   parseJsonResponse,
   runInteractionWithFallback,
   type InteractionInput,
-} from "./geminiClient.ts";
+} from "./geminiClient.js";
 import {
   ANALYZE_PLATE_SCHEMA,
   BATCH_PANTRY_CLASSIFY_SCHEMA,
@@ -18,7 +18,7 @@ import {
   PARSE_FOOD_SCHEMA,
   PORTION_PROFILE_SCHEMA,
   RECIPES_SCHEMA,
-} from "./schemas.ts";
+} from "./schemas.js";
 import {
   EXTRACT_MENU_PROMPT,
   buildAnalyzePlatePrompt,
@@ -29,8 +29,8 @@ import {
   buildEstimateMacrosPrompt,
   buildGenerateRecipesPrompt,
   buildParseFoodPrompt,
-} from "./prompts/compassPrompts.ts";
-import type { ValidatedCompassRequest } from "../../src/shared/schemas.ts";
+} from "./prompts/compassPrompts.js";
+import type { ValidatedCompassRequest } from "../../src/shared/schemas.js";
 
 export interface HandlerHttpResult {
   status: number;

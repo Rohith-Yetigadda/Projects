@@ -1,4 +1,4 @@
-import type { FoodPortionProfile, MacroTotals } from "../types/nutrition.ts";
+import type { FoodPortionProfile, MacroTotals } from "../types/nutrition.js";
 
 export interface CachedMacroEstimate extends MacroTotals {
   name?: string;

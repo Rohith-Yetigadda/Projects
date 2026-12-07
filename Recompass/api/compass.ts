@@ -1,7 +1,7 @@
-import { AuthError, getClientIp, verifyFirebaseBearerToken } from "./_lib/auth.ts";
-import { executeCompassAction } from "./_lib/compassHandlers.ts";
-import { checkSlidingWindowLimit } from "./_lib/rateLimit.ts";
-import { CompassRequestSchema } from "../src/shared/schemas.ts";
+import { AuthError, getClientIp, verifyFirebaseBearerToken } from "./_lib/auth.js";
+import { executeCompassAction } from "./_lib/compassHandlers.js";
+import { checkSlidingWindowLimit } from "./_lib/rateLimit.js";
+import { CompassRequestSchema } from "../src/shared/schemas.js";
 
 export const maxDuration = 60;
 

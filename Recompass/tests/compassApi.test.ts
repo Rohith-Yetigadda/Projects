@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import handler from "../api/compass.ts";
-import { __setTokenVerifierForTests, type VerifiedUser } from "../api/_lib/auth.ts";
-import { __setServerDbAdapterForTests, type ServerDbAdapter } from "../api/_lib/firestoreServer.ts";
-import { __setGenAIClientFactoryForTests } from "../api/_lib/geminiClient.ts";
-import { resetRateLimitsForTests } from "../api/_lib/rateLimit.ts";
+import handler from "../api/compass.js";
+import { __setTokenVerifierForTests, type VerifiedUser } from "../api/_lib/auth.js";
+import { __setServerDbAdapterForTests, type ServerDbAdapter } from "../api/_lib/firestoreServer.js";
+import { __setGenAIClientFactoryForTests } from "../api/_lib/geminiClient.js";
+import { resetRateLimitsForTests } from "../api/_lib/rateLimit.js";
 
 function createMockRes() {
   const headers: Record<string, string> = {};

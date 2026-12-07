@@ -1,14 +1,14 @@
-import type { VerifiedUser } from "./auth.ts";
-import { ctxFromUser, getServerDb, type FirestoreRestContext } from "./firestoreServer.ts";
-import { runInteractionWithFallback, parseJsonResponse, type GenAIClientLike } from "./geminiClient.ts";
-import { BATCH_PANTRY_CLASSIFY_SCHEMA } from "./schemas.ts";
-import { buildBatchGroceryPantryPrompt } from "./prompts/compassPrompts.ts";
-import { fastClassifyFood } from "../../src/lib/foodClassifier.ts";
-import { getStockStatus } from "../../src/lib/pantryHelpers.ts";
-import { CompassCommandSchema, clampMacroRecord } from "../../src/shared/schemas.ts";
-import type { ActionStore, AgentAction } from "../../src/types/chat.ts";
-import type { MealType } from "../../src/types/nutrition.ts";
-import { FOOD_CATEGORIES, type ClassifiedFood, type PantryItem } from "../../src/types/pantry.ts";
+import type { VerifiedUser } from "./auth.js";
+import { ctxFromUser, getServerDb, type FirestoreRestContext } from "./firestoreServer.js";
+import { runInteractionWithFallback, parseJsonResponse, type GenAIClientLike } from "./geminiClient.js";
+import { BATCH_PANTRY_CLASSIFY_SCHEMA } from "./schemas.js";
+import { buildBatchGroceryPantryPrompt } from "./prompts/compassPrompts.js";
+import { fastClassifyFood } from "../../src/lib/foodClassifier.js";
+import { getStockStatus } from "../../src/lib/pantryHelpers.js";
+import { CompassCommandSchema, clampMacroRecord } from "../../src/shared/schemas.js";
+import type { ActionStore, AgentAction } from "../../src/types/chat.js";
+import type { MealType } from "../../src/types/nutrition.js";
+import { FOOD_CATEGORIES, type ClassifiedFood, type PantryItem } from "../../src/types/pantry.js";
 
 export interface AgentExecutionOptions {
   user: VerifiedUser;

@@ -1,4 +1,4 @@
-import type { MacroTotals } from "./nutrition.ts";
+import type { MacroTotals } from "./nutrition.js";
 
 export const FOOD_CATEGORIES = [
   "Protein",

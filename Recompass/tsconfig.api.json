@@ -1,7 +1,8 @@
 {
   "extends": "./tsconfig.node.json",
   "compilerOptions": {
-    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.api.tsbuildinfo"
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.api.tsbuildinfo",
+    "allowImportingTsExtensions": false
   },
   "include": ["api/**/*.ts", "src/shared/**/*.ts", "src/types/**/*.ts", "src/lib/foodClassifier.ts", "src/lib/pantryHelpers.ts"]
 }

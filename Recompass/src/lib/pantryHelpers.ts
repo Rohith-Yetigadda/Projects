@@ -1,4 +1,4 @@
-import type { PantryItem, StockStatus } from "../types/pantry.ts";
+import type { PantryItem, StockStatus } from "../types/pantry.js";
 
 /**
  * Pure, unit-aware stock status evaluator shared across UI, deduction engine, and API handlers.
