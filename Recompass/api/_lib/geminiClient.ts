@@ -76,7 +76,7 @@ export function createGeminiClient(apiKey: string): GenAIClientLike {
   if (customClientFactoryForTests) {
     return customClientFactoryForTests(apiKey);
   }
-  return new GoogleGenAI({ apiKey }) as unknown as GenAIClientLike;
+  return new GoogleGenAI({ apiKey, apiVersion: "v1beta" }) as unknown as GenAIClientLike;
 }
 
 export function getApiKey(): string {
