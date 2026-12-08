@@ -80,7 +80,7 @@ export function buildGenerateRecipesPrompt(params: {
   skill: string;
 }): string {
   const dietRule = formatDietaryInstruction(params.diet);
-  return `Create 5-6 diverse, practical, appetizing hostel recipes tailored to this student.
+  return `Create 4-5 diverse, practical, concise hostel recipes tailored to this student. Keep ingredient lines and steps crisp and scannable.
 PANTRY: ${JSON.stringify(params.pantryItemsList)}
 STRICT DIET (zero violations): ${dietRule}
 GOAL: ${params.goal || "healthy nutrition"}

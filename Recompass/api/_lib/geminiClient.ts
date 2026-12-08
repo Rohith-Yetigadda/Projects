@@ -33,15 +33,14 @@ export type InteractionInput =
 
 const FAST_CANDIDATES: ModelCandidate[] = [
   { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
-  { model: "gemini-3.1-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.6-flash", thinkingLevel: "minimal" },
+  { model: "gemini-3.1-flash-lite", thinkingLevel: "minimal" },
   { model: "gemini-3.8-flash", thinkingLevel: "low" },
-  { model: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
 
 const REASONING_CANDIDATES: ModelCandidate[] = [
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "low" },
-  { model: "gemini-3.6-flash", thinkingLevel: "low" },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
+  { model: "gemini-3.6-flash", thinkingLevel: "minimal" },
   { model: "gemini-3.8-flash", thinkingLevel: "low" },
   { model: "gemini-4-hydrogen", thinkingLevel: "low" },
 ];
@@ -52,7 +51,7 @@ let stickyReasoning: { model: string; thinkingLevel: ModelCandidate["thinkingLev
 
 export type GenAIClientLike = {
   interactions: {
-    create: (params: any) => Promise<Interactions.Interaction>;
+    create: (params: any, options?: { timeout_ms?: number }) => Promise<Interactions.Interaction>;
   };
   models: {
     list: (params?: any) => AsyncIterable<any>;
@@ -212,6 +211,7 @@ async function invokeCandidate(
     schema?: { [k: string]: any };
     expectJson: boolean;
     maxOutputTokens?: number;
+    timeoutMs?: number;
   },
   omitThinking = false
 ): Promise<{ outputText: string; usedThinking: ModelCandidate["thinkingLevel"] }> {
@@ -219,22 +219,40 @@ async function invokeCandidate(
   if (!omitThinking) genConfig.thinking_level = candidate.thinkingLevel;
   if (params.maxOutputTokens) genConfig.max_output_tokens = params.maxOutputTokens;
 
-  const interaction = await ai.interactions.create({
-    model: candidate.model,
-    input: params.input,
-    store: false,
-    ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
-    ...(Object.keys(genConfig).length > 0 ? { generation_config: genConfig } : {}),
-    ...(params.expectJson
-      ? {
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            ...(params.schema ? { schema: params.schema } : {}),
-          },
-        }
-      : {}),
-  });
+  const callPromise = ai.interactions.create(
+    {
+      model: candidate.model,
+      input: params.input,
+      store: false,
+      ...(params.systemInstruction ? { system_instruction: params.systemInstruction } : {}),
+      ...(Object.keys(genConfig).length > 0 ? { generation_config: genConfig } : {}),
+      ...(params.expectJson
+        ? {
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              ...(params.schema ? { schema: params.schema } : {}),
+            },
+          }
+        : {}),
+    },
+    params.timeoutMs ? { timeout_ms: params.timeoutMs } : undefined
+  );
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const interaction = params.timeoutMs
+    ? await Promise.race([
+        callPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Model ${candidate.model} timed out after ${params.timeoutMs}ms`)),
+            params.timeoutMs
+          );
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      })
+    : await callPromise;
 
   return {
     outputText: extractInteractionText(interaction),
@@ -281,6 +299,15 @@ export async function runInteractionWithFallback(
   }
   for (const c of baseChain) pushUnique(c);
 
+  const isLiveRequest = !customClientFactoryForTests;
+  const attemptTimeoutMs = isLiveRequest
+    ? params.tier === "reasoning"
+      ? 22000
+      : 14000
+    : undefined;
+  const totalBudgetMs = isLiveRequest ? 45000 : Number.POSITIVE_INFINITY;
+  const invokeParams = attemptTimeoutMs ? { ...params, timeoutMs: attemptTimeoutMs } : params;
+
   const tryCandidate = async (candidate: ModelCandidate): Promise<string> => {
     const validateAndCache = (outputText: string, thinkingLevel: ModelCandidate["thinkingLevel"]) => {
       if (!outputText || !outputText.trim()) {
@@ -300,25 +327,34 @@ export async function runInteractionWithFallback(
     };
 
     try {
-      const { outputText, usedThinking } = await invokeCandidate(ai, candidate, params);
+      const { outputText, usedThinking } = await invokeCandidate(ai, candidate, invokeParams);
       return validateAndCache(outputText, usedThinking);
     } catch (err: any) {
       const msg = String(err?.message || err || "");
+      const isTransient503 =
+        isLiveRequest &&
+        candidate.model === "gemini-3.5-flash-lite" &&
+        /\b(503|UNAVAILABLE|high demand)\b/i.test(msg);
+      if (isTransient503) {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const { outputText, usedThinking } = await invokeCandidate(ai, candidate, invokeParams);
+        return validateAndCache(outputText, usedThinking);
+      }
       const isThinkingError = /thinking|reasoning|invalid_argument|unsupported/i.test(msg);
       if (candidate.thinkingLevel === "minimal" && isThinkingError) {
         try {
-          const { outputText } = await invokeCandidate(ai, { model: candidate.model, thinkingLevel: "low" }, params);
+          const { outputText } = await invokeCandidate(ai, { model: candidate.model, thinkingLevel: "low" }, invokeParams);
           return validateAndCache(outputText, "low");
         } catch (lowErr: any) {
           if (/thinking|reasoning|invalid_argument|unsupported/i.test(String(lowErr?.message || lowErr || ""))) {
-            const { outputText } = await invokeCandidate(ai, candidate, params, true);
+            const { outputText } = await invokeCandidate(ai, candidate, invokeParams, true);
             return validateAndCache(outputText, "low");
           }
           throw lowErr;
         }
       }
       if (isThinkingError) {
-        const { outputText } = await invokeCandidate(ai, candidate, params, true);
+        const { outputText } = await invokeCandidate(ai, candidate, invokeParams, true);
         return validateAndCache(outputText, candidate.thinkingLevel);
       }
       throw err;
@@ -327,6 +363,7 @@ export async function runInteractionWithFallback(
 
   let lastErr: any = null;
   for (const candidate of ordered) {
+    if (Date.now() - now > totalBudgetMs) break;
     try {
       return await tryCandidate(candidate);
     } catch (err: any) {
@@ -340,18 +377,21 @@ export async function runInteractionWithFallback(
     }
   }
 
-  const discovered = await discoverLiveCandidates(ai, params.tier, seen);
-  for (const candidate of discovered) {
-    try {
-      return await tryCandidate(candidate);
-    } catch (err: any) {
-      if (isFatalKeyAuthError(err)) {
-        throw new GeminiUpstreamAuthError(
-          "Gemini AI authentication failed: your AI_API_KEY is invalid or its bound Google Cloud service account is disabled/deleted. Generate a fresh API key in Google AI Studio and update AI_API_KEY."
-        );
+  if (Date.now() - now <= totalBudgetMs) {
+    const discovered = await discoverLiveCandidates(ai, params.tier, seen);
+    for (const candidate of discovered.slice(0, 2)) {
+      if (Date.now() - now > totalBudgetMs) break;
+      try {
+        return await tryCandidate(candidate);
+      } catch (err: any) {
+        if (isFatalKeyAuthError(err)) {
+          throw new GeminiUpstreamAuthError(
+            "Gemini AI authentication failed: your AI_API_KEY is invalid or its bound Google Cloud service account is disabled/deleted. Generate a fresh API key in Google AI Studio and update AI_API_KEY."
+          );
+        }
+        lastErr = err;
+        console.warn(`[compass] Discovered model ${candidate.model} error:`, err?.message || err);
       }
-      lastErr = err;
-      console.warn(`[compass] Discovered model ${candidate.model} error:`, err?.message || err);
     }
   }
 

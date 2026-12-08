@@ -178,7 +178,7 @@ export async function executeCompassAction(
 
     case "generate_recipes": {
       tier = "reasoning";
-      maxOutputTokens = 8192;
+      maxOutputTokens = 4096;
       schema = RECIPES_SCHEMA;
       const methodsStr =
         Array.isArray(payload.methods) && payload.methods.length > 0
