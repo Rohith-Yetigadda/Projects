@@ -152,8 +152,12 @@ function buildDemoFoodMacros(foodName: string, quantityStr = "") {
   const mult = quantityStr ? parseQuantityMultiplier(quantityStr, foodName) : 1;
   let base = { calories: 185, protein: 7.5, carbs: 24, fats: 6.2 };
 
-  if (/\b(egg|eggs|omelette)\b/.test(lower)) {
+  if (/\b(egg\s*whites?)\b/.test(lower)) {
+    base = { calories: 17, protein: 3.6, carbs: 0.2, fats: 0.1 };
+  } else if (/\b(egg|eggs|omelette)\b/.test(lower)) {
     base = { calories: 78, protein: 6.3, carbs: 0.6, fats: 5.3 };
+  } else if (/\b(black coffee|green tea|americano|water)\b/.test(lower)) {
+    base = { calories: 2, protein: 0, carbs: 0.3, fats: 0 };
   } else if (/\b(whey|protein)\b/.test(lower)) {
     base = { calories: 120, protein: 24, carbs: 3, fats: 1.5 };
   } else if (/\b(paneer|chicken|soya|tofu|fish)\b/.test(lower)) {
@@ -166,8 +170,10 @@ function buildDemoFoodMacros(foodName: string, quantityStr = "") {
     base = { calories: 95, protein: 3.1, carbs: 18.5, fats: 1.2 };
   } else if (/\b(paratha|naan|puri)\b/.test(lower)) {
     base = { calories: 225, protein: 5.2, carbs: 30, fats: 9.2 };
-  } else if (/\b(milk|curd|dahi|yogurt|lassi)\b/.test(lower)) {
-    base = { calories: 145, protein: 7.5, carbs: 11.5, fats: 7.5 };
+  } else if (/\b(curd|dahi|yogurt)\b/.test(lower)) {
+    base = { calories: 65, protein: 3.5, carbs: 4.8, fats: 3.5 };
+  } else if (/\b(milk|lassi|chaas|buttermilk)\b/.test(lower)) {
+    base = { calories: 92, protein: 4.8, carbs: 7.2, fats: 4.5 };
   } else if (/\b(tea|chai|coffee)\b/.test(lower)) {
     base = { calories: 65, protein: 1.8, carbs: 9.5, fats: 2.2 };
   } else if (/\b(oats|poha|upma|muesli)\b/.test(lower)) {
@@ -181,7 +187,7 @@ function buildDemoFoodMacros(foodName: string, quantityStr = "") {
   }
 
   return {
-    calories: Math.max(10, Math.round(base.calories * mult)),
+    calories: Math.max(base.calories <= 5 ? 0 : 10, Math.round(base.calories * mult)),
     protein: Math.round(base.protein * mult * 10) / 10,
     carbs: Math.round(base.carbs * mult * 10) / 10,
     fats: Math.round(base.fats * mult * 10) / 10,

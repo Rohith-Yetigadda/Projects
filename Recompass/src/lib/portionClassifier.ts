@@ -211,7 +211,7 @@ export function parseQuantityMultiplier(quantity: string, foodName = ""): number
     }
   }
 
-  const isLadleLiquid = /\b(dal|sambar|rasam|curry|gravy|soup|chole|rajma|kadhi)\b/.test(f);
+  const isLadleLiquid = /\b(dal|sambar|rasam|curry|gravy|soup|chole|rajma|kadhi|curd|dahi|yogurt|raita)\b/.test(f);
 
   // Check metric weight/volume BEFORE generic countMatch so "30 ml" / "50 g" never return 30 / 50
   const explicitWeightOrVolMatch = mainText.match(
