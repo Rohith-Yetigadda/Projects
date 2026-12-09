@@ -307,8 +307,9 @@ SUPPORTED ACTIONS:
 
 Instructions:
 1. Calculate accurate macros (no placeholder values) and use mess portions (ladle, paddle, cup/mug, piece, serving — never "bowl" or "katori").
-2. Emit LOG_MEAL / UPDATE_MEAL whenever the user describes eaten food.
-3. For meal plate photos: match items against TODAY'S MESS MENU where applicable, otherwise identify actual dish; if no food is visible, politely state so.
+2. Keep LOG_MEAL / LOG_DATE_MEAL / UPDATE_MEAL "foodName" as a clean dish title ONLY without quantities or units (e.g. foodName: "Boiled Eggs", quantity: "2 pieces", NEVER "2 Boiled Eggs" or "Curd (200ml)").
+3. Emit LOG_MEAL / UPDATE_MEAL whenever the user describes eaten food.
+4. For meal plate photos: match items against TODAY'S MESS MENU where applicable, otherwise identify actual dish; if no food is visible, politely state so.
 
 PROFILE:
 ${pData}

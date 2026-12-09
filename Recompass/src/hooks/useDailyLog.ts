@@ -6,7 +6,7 @@ import {
   isValidDateStr,
   parseLocalDateStr,
 } from "@/lib/dateUtils";
-import { cleanFoodName, parseCustomFoodInput, sanitizeMacros } from "@/lib/portionClassifier";
+import { cleanFoodName, cleanLoggedMealTitle, parseCustomFoodInput, sanitizeMacros } from "@/lib/portionClassifier";
 import {
   EMPTY_DAY_LOG,
   analyzePlatePhotoAI,
@@ -29,8 +29,16 @@ export interface PhotoAnalysisPromptState {
 export function sanitizeLogEntries(rawLog: DayLog): DayLog {
   const sanitizeList = (list: MacroEntry[] = []) =>
     (list || []).map(entry => {
-      if (entry && entry.quantity && (entry.quantity.length > 25 || entry.quantity.includes(","))) {
-        return { ...entry, quantity: "1 serving" };
+      if (!entry) return entry;
+      const cleanQty =
+        entry.quantity && (entry.quantity.length > 25 || entry.quantity.includes(","))
+          ? "1 serving"
+          : entry.quantity;
+      const cleanName = entry.name
+        ? cleanLoggedMealTitle(entry.name, Boolean(cleanQty)).toUpperCase()
+        : entry.name;
+      if (cleanQty !== entry.quantity || cleanName !== entry.name) {
+        return { ...entry, quantity: cleanQty, name: cleanName };
       }
       return entry;
     });
@@ -177,11 +185,14 @@ export function useDailyLog(
       }
 
       if (precalculatedMacros && precalculatedMacros.calories >= 0) {
-        const cleanName = precalculatedMacros.name || finalFood;
+        const resolvedTitle = cleanLoggedMealTitle(
+          precalculatedMacros.name || finalFood,
+          Boolean((finalQty || "").trim())
+        );
         const { name: _omit, ...macroValues } = precalculatedMacros;
         const entry: MacroEntry = {
           id: Date.now().toString() + Math.random().toString(36).slice(2, 5),
-          name: cleanName.toUpperCase(),
+          name: (resolvedTitle || finalFood).toUpperCase(),
           quantity: finalQty || "1 serving",
           loggedAt: new Date().toISOString(),
           ...macroValues,
@@ -202,10 +213,13 @@ export function useDailyLog(
       setEstimating(mealType + ":" + foodName);
       try {
         const macros = await estimateFoodMacrosAI(finalFood, finalQty, isCustom);
-        const cleanName = macros.name || finalFood;
+        const resolvedTitle = cleanLoggedMealTitle(
+          macros.name || finalFood,
+          Boolean((finalQty || "").trim())
+        );
         const entry: MacroEntry = {
           id: Date.now().toString() + Math.random().toString(36).slice(2, 5),
-          name: cleanName.toUpperCase(),
+          name: (resolvedTitle || finalFood).toUpperCase(),
           quantity: finalQty || "1 serving",
           calories: macros.calories,
           protein: macros.protein,
@@ -399,7 +413,7 @@ export function useDailyLog(
       const { mealType } = photoItems;
       const entries: MacroEntry[] = items.map(item => ({
         id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-        name: String(item.name || "MEAL").trim().toUpperCase(),
+        name: cleanLoggedMealTitle(String(item.name || "MEAL"), true).trim().toUpperCase(),
         quantity: item.quantity || "1 serving",
         loggedAt: new Date().toISOString(),
         ...sanitizeMacros({

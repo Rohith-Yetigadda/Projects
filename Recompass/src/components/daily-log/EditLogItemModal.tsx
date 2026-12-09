@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
-import { getQuickPortionPresets, parseQuantityMultiplier } from "@/lib/portionClassifier";
+import { cleanLoggedMealTitle, getQuickPortionPresets, parseQuantityMultiplier } from "@/lib/portionClassifier";
 import { estimateFoodMacrosAI } from "@/services/logService";
 import type { MacroEntry, MealType } from "@/types/nutrition";
 
@@ -22,7 +22,9 @@ export function EditLogItemModal({
 }: EditLogItemModalProps) {
   useEscapeClose(true, onCancel);
 
-  const [name, setName] = useState(item.name);
+  const [name, setName] = useState(() =>
+    item.quantity ? cleanLoggedMealTitle(item.name, true).toUpperCase() : item.name
+  );
   const cleanInitialQuantity = useMemo(() => {
     if (!item.quantity) return "1 serving";
     if (item.quantity.length > 25 || item.quantity.includes(",")) return "1 serving";
@@ -74,13 +76,13 @@ export function EditLogItemModal({
     setError(null);
     try {
       const cleanQty = quantity.length > 25 ? "1 serving" : quantity.trim();
-      const query = cleanQty ? `${cleanQty} ${name.trim()}` : name.trim();
-      const macros = await estimateFoodMacrosAI(query, "", true);
+      const macros = await estimateFoodMacrosAI(name.trim(), cleanQty, false);
       setCalories(macros.calories.toString());
       setProtein(macros.protein.toString());
       setCarbs(macros.carbs.toString());
       setFats(macros.fats.toString());
-      if (macros.name) setName(macros.name);
+      const cleanedTitle = cleanLoggedMealTitle(macros.name || name.trim(), Boolean(cleanQty));
+      if (cleanedTitle) setName(cleanedTitle.toUpperCase());
     } catch (e: any) {
       setError(
         e?.message === "INVALID_FOOD"

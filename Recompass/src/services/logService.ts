@@ -3,6 +3,7 @@ import { clearCachedMatching, setCachedData } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import {
   cleanFoodName,
+  cleanLoggedMealTitle,
   getCachedMacroEstimate,
   getCachedPortionProfile,
   inferFoodPortionDefaults,
@@ -140,15 +141,26 @@ export async function estimateFoodMacrosAI(
 ): Promise<{ name: string; calories: number; protein: number; carbs: number; fats: number }> {
   const cleanedName = cleanFoodName(foodName);
   const queryStr = (quantity ? `${quantity} ${cleanedName}` : cleanedName).trim();
+  const hasSeparateQty = Boolean(quantity.trim());
 
   if (isCustom && cleanedName.length > 0 && !/[\p{L}]{2,}/u.test(cleanedName)) {
     throw new Error("INVALID_FOOD");
   }
 
+  const resolveDisplayTitle = (candidateName: unknown) => {
+    const cleanedCandidate = cleanLoggedMealTitle(String(candidateName || ""), hasSeparateQty);
+    const cleanedInput = cleanLoggedMealTitle(cleanedName || foodName, hasSeparateQty);
+    const isCompoundInput = /\b(?:and|with|plus|from)\b|[&+,]/i.test(cleanedName);
+    if (hasSeparateQty && !isCompoundInput && cleanedInput) {
+      return cleanedInput.toUpperCase();
+    }
+    return (cleanedCandidate || cleanedInput || "MEAL").toUpperCase();
+  };
+
   const memHit = getCachedMacroEstimate(queryStr);
   if (memHit) {
     return {
-      name: memHit.name || cleanedName.toUpperCase(),
+      name: resolveDisplayTitle(memHit.name || cleanedName),
       calories: memHit.calories,
       protein: memHit.protein,
       carbs: memHit.carbs,
@@ -183,7 +195,7 @@ export async function estimateFoodMacrosAI(
 
     const result = {
       ...sanitized,
-      name: String(data.name || cleanedName.toUpperCase()),
+      name: resolveDisplayTitle(data.name),
     };
     setCachedMacroEstimate(queryStr, result);
     return result;

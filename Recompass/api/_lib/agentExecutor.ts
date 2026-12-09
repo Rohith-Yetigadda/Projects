@@ -5,6 +5,7 @@ import { BATCH_PANTRY_CLASSIFY_SCHEMA } from "./schemas.js";
 import { buildBatchGroceryPantryPrompt } from "./prompts/compassPrompts.js";
 import { fastClassifyFood } from "../../src/lib/foodClassifier.js";
 import { getStockStatus } from "../../src/lib/pantryHelpers.js";
+import { cleanLoggedMealTitle } from "../../src/lib/portionClassifier.js";
 import { CompassCommandSchema, clampMacroRecord } from "../../src/shared/schemas.js";
 import type { ActionStore, AgentAction } from "../../src/types/chat.js";
 import type { MealType } from "../../src/types/nutrition.js";
@@ -274,10 +275,13 @@ export async function executeCompassCommandsFromText(
         case "LOG_MEAL": {
           const mealType = normalizeMealType(actionData.mealType, "snacks");
           const macros = clampMacroRecord(actionData);
+          const qtyStr = String(actionData.quantity || "1 serving").slice(0, 60);
           const entry = {
             id: createItemId(),
-            name: String(actionData.foodName || "MEAL").toUpperCase().slice(0, 140),
-            quantity: String(actionData.quantity || "1 serving").slice(0, 60),
+            name: cleanLoggedMealTitle(String(actionData.foodName || "MEAL"), Boolean(qtyStr))
+              .toUpperCase()
+              .slice(0, 140) || "MEAL",
+            quantity: qtyStr,
             ...macros,
             loggedAt: new Date().toISOString(),
           };
@@ -312,7 +316,10 @@ export async function executeCompassCommandsFromText(
               const hasCarb = actionData.carbs !== undefined && actionData.carbs !== null;
               const hasFat = actionData.fats !== undefined && actionData.fats !== null;
               const updatedName =
-                String(actionData.updatedName || actionData.foodName || item.name || "MEAL")
+                cleanLoggedMealTitle(
+                  String(actionData.updatedName || actionData.foodName || item.name || "MEAL"),
+                  Boolean(actionData.quantity || item.quantity)
+                )
                   .trim()
                   .toUpperCase()
                   .slice(0, 140) || "MEAL";
@@ -410,10 +417,13 @@ export async function executeCompassCommandsFromText(
           const targetDate = requestedDate;
           const mealType = normalizeMealType(actionData.mealType, "lunch");
           const macros = clampMacroRecord(actionData);
+          const qtyStr = String(actionData.quantity || "1 serving").slice(0, 60);
           const entry = {
             id: createItemId(),
-            name: String(actionData.foodName || "MEAL").toUpperCase().slice(0, 140),
-            quantity: String(actionData.quantity || "1 serving").slice(0, 60),
+            name: cleanLoggedMealTitle(String(actionData.foodName || "MEAL"), Boolean(qtyStr))
+              .toUpperCase()
+              .slice(0, 140) || "MEAL",
+            quantity: qtyStr,
             ...macros,
             loggedAt: new Date().toISOString(),
           };

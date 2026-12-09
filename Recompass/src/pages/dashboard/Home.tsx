@@ -4,7 +4,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { Compass, ArrowRight, Sparkles, ChefHat, Check, Zap, Coffee, Sun, Moon } from "lucide-react";
 import { getCachedData } from "@/lib/dataCache";
 import { getLocalDateStr, getCurrentUpcomingMeal } from "@/lib/dateUtils";
-import { cleanFoodName, sanitizeMacros } from "@/lib/portionClassifier";
+import { cleanFoodName, cleanLoggedMealTitle, sanitizeMacros } from "@/lib/portionClassifier";
 import { getDailyGuidanceAI, getDailyLog, saveDailyLog } from "@/services/logService";
 import { getWeeklyMealForDay } from "@/services/menuService";
 import { getPantryItems } from "@/services/pantryService";
@@ -244,7 +244,10 @@ export default function Home() {
     try {
       const newEntries: MacroEntry[] = guidance.suggestedCombo.map(item => ({
         id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-        name: String(item.name || "MEAL").trim().toUpperCase(),
+        name: cleanLoggedMealTitle(
+          String(item.name || "MEAL").trim(),
+          Boolean((item.quantity || "").trim())
+        ).toUpperCase(),
         quantity: item.quantity || "1 serving",
         ...sanitizeMacros({
           calories: Number(item.calories) || 0,

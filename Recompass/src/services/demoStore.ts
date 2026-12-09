@@ -13,7 +13,7 @@ import {
 } from "../data/demoData.ts";
 import { fastClassifyFood } from "../lib/foodClassifier.ts";
 import { getLocalDateStr } from "../lib/dateUtils.ts";
-import { inferFoodPortionDefaults, parseQuantityMultiplier } from "../lib/portionClassifier.ts";
+import { cleanLoggedMealTitle, inferFoodPortionDefaults, parseQuantityMultiplier } from "../lib/portionClassifier.ts";
 import type { ChatMessage, ChatSession } from "../types/chat.ts";
 import type { MealPlan, SavedMenu } from "../types/menu.ts";
 import type { DayLog, StapleMeal, UserProfile, WeightEntry } from "../types/nutrition.ts";
@@ -218,7 +218,8 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
         return { error: "INVALID_FOOD" };
       }
       const macros = buildDemoFoodMacros(raw, raw);
-      return { name: raw.toUpperCase(), ...macros };
+      const displayTitle = cleanLoggedMealTitle(raw, true).toUpperCase() || raw.toUpperCase();
+      return { name: displayTitle, ...macros };
     }
 
     case "classify_food_portion": {

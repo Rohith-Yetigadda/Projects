@@ -41,8 +41,8 @@ export const CHAT_PORTION_RULE = `MESS PORTION RULES (ALWAYS follow when recomme
 export function buildEstimateMacrosPrompt(foodName: string): string {
   return `Estimate realistic macronutrients for: "${foodName}".
 RULES:
-1. "name": concise UPPERCASE title (e.g. "DAL MAKHANI", "2 EGGS & 1 BREAD").
-2. Scale calories, protein, carbs, fats strictly in proportion to requested quantity/multi-item combo (e.g. 1 ladle dal ~100ml, 1 paddle rice ~150g, 1 cup 150ml, 1 mug 250ml, 1 chapati ~35-40g, 1 boiled egg ~50g).
+1. "name": concise UPPERCASE dish name ONLY, WITHOUT leading/trailing counts, units, or parenthetical portions because portion size is displayed separately (e.g. "2 pieces Egg white" -> "EGG WHITE", "200ml Curd" -> "CURD", "1 ladle Dal Tadka" -> "DAL TADKA"). Only retain quantities when combining multiple distinct foods in one entry (e.g. "2 EGGS & 1 BREAD").
+2. Scale calories, protein, carbs, fats strictly in proportion to the requested quantity/multi-item combo (e.g. 1 ladle dal ~100ml, 1 paddle rice ~150g, 1 cup 150ml, 1 mug 250ml, 1 chapati ~35-40g, 1 boiled egg ~50g).
 3. If purely gibberish/non-food (e.g. "asdfg123"), return {"error":"INVALID_FOOD","name":"","calories":0,"protein":0,"carbs":0,"fats":0}.`;
 }
 
@@ -77,7 +77,7 @@ CONTEXT:
 - Goal: ${params.goal || "maintain"}
 - Pantry: ${JSON.stringify(params.pantryItems)}
 ${CHAT_PORTION_RULE}
-Recommend specific compliant menu/pantry items optimizing remaining protein inside remaining calories using mess units (never "bowl").`;
+Recommend specific compliant menu/pantry items optimizing remaining protein inside remaining calories using mess units (never "bowl"). Keep each suggestedCombo item's "name" as a clean dish title ONLY without quantity suffixes; put the portion string solely in "quantity".`;
 }
 
 export function buildGenerateRecipesPrompt(params: {
@@ -125,7 +125,7 @@ Compare EVERY visible food item independently against the menu above:
 ${menuContextBlock}
 RULES:
 1. If NO food/meal/drink is visible (person, empty plate, room, document, object), return {"error":"NO_FOOD_DETECTED","items":[]}.
-2. Identify each visible dish, realistic portion size using mess units (ladle + ml for dal/curry/curd, paddle + g for rice, serving for dry sabzi, piece for rotis/eggs/snacks, cup/mug + ml for drinks; NEVER use "bowl"), and realistic calories, protein, carbs, fats.`;
+2. Identify each visible dish, keeping "name" a clean Title Case dish name WITHOUT quantities or parenthetical sizes (e.g. "Curd", "Chapati", NEVER "Curd (200ml)" or "2 Chapatis"), put the portion size in "quantity" using mess units (ladle + ml for dal/curry/curd, paddle + g for rice, serving for dry sabzi, piece for rotis/eggs/snacks, cup/mug + ml for drinks; NEVER use "bowl"), and realistic calories, protein, carbs, fats.`;
 }
 
 export function buildParseFoodPrompt(params: {

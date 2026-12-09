@@ -383,6 +383,9 @@ describe("POST /api/compass", () => {
             output_text: [
               "Done!",
               "```command",
+              '{"action":"LOG_MEAL","data":{"mealType":"breakfast","foodName":"2 PIECES EGG WHITES","quantity":"2 pieces","calories":34,"protein":7.2,"carbs":0.5,"fats":0.1}}',
+              "```",
+              "```command",
               '{"action":"UPDATE_MEAL","data":{"mealType":"breakfast","foodName":"AMERICANO","calories":0,"protein":0,"carbs":0,"fats":0}}',
               "```",
               "```command",
@@ -414,6 +417,10 @@ describe("POST /api/compass", () => {
 
     expect(res.statusCode).toBe(200);
     expect(store.get("logs/2026-12-07")?.breakfast?.[0]?.calories).toBe(0);
+    const loggedEggWhites = store
+      .get("logs/2026-12-07")
+      ?.breakfast?.find((m: any) => m.quantity === "2 pieces");
+    expect(loggedEggWhites?.name).toBe("EGG WHITES");
     // Removing "Dal" removes only ONE item rather than wiping both Dal dishes
     expect(store.get("logs/2026-12-07")?.lunch).toHaveLength(1);
     // Removing "Protein" removes only ONE staple rather than wiping both

@@ -3,6 +3,7 @@ import { Loader2, Sparkles, X } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import {
   cleanFoodName,
+  cleanLoggedMealTitle,
   getCachedMacroEstimate,
   getCachedPortionProfile,
   inferFoodPortionDefaults,
@@ -139,7 +140,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
     const memHit = getCachedMacroEstimate(queryStr);
     if (memHit) {
       setMacroError(null);
-      setLiveMacros(memHit);
+      setLiveMacros({ ...memHit, name: cleanLoggedMealTitle(cleaned, true).toUpperCase() });
       setEstimating(false);
       return;
     }
@@ -147,7 +148,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
     setMacroError(null);
     const scaled = scaleFromDefault(trimmed, currentProfile);
     if (scaled) {
-      setLiveMacros(scaled);
+      setLiveMacros({ ...scaled, name: cleanLoggedMealTitle(cleaned, true).toUpperCase() });
     }
 
     if (isCustomInput || !scaled) {
@@ -158,7 +159,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
       try {
         const macros = await estimateFoodMacrosAI(cleaned, trimmed);
         if (activeReqRef.current === reqId && macros) {
-          setLiveMacros(macros);
+          setLiveMacros({ ...macros, name: cleanLoggedMealTitle(cleaned, true).toUpperCase() });
           setMacroError(null);
         }
       } catch (err: any) {

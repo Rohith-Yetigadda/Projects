@@ -5,7 +5,8 @@ export interface CachedMacroEstimate extends MacroTotals {
 }
 
 const PORTION_STORAGE_KEY = "recompass_portion_profiles_v1";
-const MACRO_STORAGE_KEY = "recompass_macro_estimates_v1";
+const MACRO_STORAGE_KEY = "recompass_macro_estimates_v2";
+const LEGACY_MACRO_STORAGE_KEY = "recompass_macro_estimates_v1";
 const MAX_LOCAL_CACHE_ENTRIES = 200;
 
 function hydrateMap<T>(storageKey: string): Map<string, T> {
@@ -52,6 +53,7 @@ export function clearPortionAndMacroCaches(): void {
     if (typeof localStorage !== "undefined") {
       localStorage.removeItem(PORTION_STORAGE_KEY);
       localStorage.removeItem(MACRO_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_MACRO_STORAGE_KEY);
     }
   } catch {
     // Ignore storage removal errors
@@ -82,6 +84,15 @@ export function setCachedPortionProfile(foodName: string, profile: FoodPortionPr
   }
 }
 
+const LEADING_PORTION_RE =
+  /^(?:(?:half|quarter|one|two|three|four|five|\d+(?:\.\d+)?)\s*(?:pieces?|pcs?|nos?|slices?|cups?|mugs?|glasses?|bowls?|ladles?|paddles?|servings?|plates?|tbsp|tsp|scoops?|packs?|packets?|boxes?|ml|l|ltr|liters?|litres?|g|gm|gms|grams?|kg|kgs)\s*(?:of\s+)?)+/i;
+const PAREN_PORTION_RE =
+  /\s*\(\s*(?:~|approx\.?\s*)?(?:\d+(?:\.\d+)?|half|quarter)\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|plates|bowl|bowls|katori|cup|cups|mug|mugs|glass|glasses|ladle|ladles|paddle|paddles|serving|servings|scoop|scoops|tbsp|tsp|ml|l|ltr|liters?|litres?|g|gm|gms|grams?|kg|kgs|roti|rotis|chapati|chapatis|egg|eggs)?(?:\s*\([^)]*\))?\s*\)/gi;
+const HYPHEN_PORTION_RE =
+  /\s*[-–—]\s*(?:\d+(?:\.\d+)?|half|quarter)\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|plates|bowl|bowls|katori|cup|cups|mug|mugs|glass|glasses|ladle|ladles|paddle|paddles|serving|servings|scoop|scoops|tbsp|tsp|ml|l|ltr|g|gm|gms|grams?|kg)?$/i;
+const TRAILING_UNIT_PORTION_RE =
+  /\s+\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|plates|bowl|bowls|katori|cup|cups|mug|mugs|glass|glasses|ladle|ladles|paddle|paddles|serving|servings|scoop|scoops|tbsp|tsp|ml|l|ltr|g|gm|gms|grams?|kg)$/i;
+
 /**
  * Strips trailing/leading portion labels and annotations from mess dish names.
  */
@@ -89,24 +100,36 @@ export function cleanFoodName(raw: string): string {
   if (!raw) return "";
   return raw
     .replace(/\s*\((?:limited|unlimited|special|extra)\)/gi, "")
-    .replace(
-      /^(\d+(?:\.\d+)?)\s*(?:pieces?|pcs|pc|nos?|slices?|cups?|glasses?|bowls?|ladles?)\s*(?:of\s+)?/i,
-      ""
-    )
-    .replace(
-      /[-–—]\s*\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|bowl|cup|glass|ml|g|gm|katori)?$/i,
-      ""
-    )
-    .replace(
-      /\(\s*\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|bowl|cup|glass|ml|g|gm|katori)?\s*\)/i,
-      ""
-    )
-    .replace(
-      /\s+\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|bowl|cup|glass|ml|g|gm|katori)$/i,
-      ""
-    )
+    .replace(PAREN_PORTION_RE, "")
+    .replace(LEADING_PORTION_RE, "")
+    .replace(HYPHEN_PORTION_RE, "")
+    .replace(TRAILING_UNIT_PORTION_RE, "")
     .replace(/^[-,:.]+|[-,:.]+$/g, "")
     .trim();
+}
+
+/**
+ * Normalizes logged meal titles when quantity is stored separately so pills never
+ * duplicate quantities beside names (e.g. "2 PIECES EGG WHITES" + "2 pieces" -> "EGG WHITES").
+ */
+export function cleanLoggedMealTitle(rawName: string, hasSeparateQuantity = true): string {
+  let cleaned = cleanFoodName(rawName);
+  if (!cleaned) return rawName.trim();
+  if (!hasSeparateQuantity) return cleaned;
+
+  const isCompound = /\b(?:and|with|plus|from)\b|[&+,]/i.test(cleaned);
+  if (isCompound) return cleaned;
+
+  const bareCountMatch = cleaned.match(
+    /^(?:\d+(?:\.\d+)?|half|quarter|one|two|three|four|five)\s+([^\s\d].+)$/i
+  );
+  if (bareCountMatch) {
+    const rest = bareCountMatch[1].trim();
+    if (!/^(?:minute|minutes|min|sec|layer|tier|step|in[- ]?1)\b/i.test(rest)) {
+      cleaned = rest;
+    }
+  }
+  return cleaned;
 }
 
 /**

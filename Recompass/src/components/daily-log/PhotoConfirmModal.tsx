@@ -1,5 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { Check, Loader2, Pencil, X } from "lucide-react";
+import { cleanLoggedMealTitle } from "@/lib/portionClassifier";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { estimateFoodMacrosAI } from "@/services/logService";
 
@@ -49,7 +50,10 @@ export function PhotoConfirmModal({
     setIsEstimating(true);
     try {
       const newMacros = await estimateFoodMacrosAI(editVals.name, editVals.quantity);
-      const finalName = String(newMacros.name || editVals.name).trim();
+      const finalName = cleanLoggedMealTitle(
+        String(newMacros.name || editVals.name).trim(),
+        Boolean(editVals.quantity.trim())
+      ).toUpperCase();
       const matchedMenuFlag = hasMenu
         ? menuItems.some(m => {
             const lm = m.toLowerCase();

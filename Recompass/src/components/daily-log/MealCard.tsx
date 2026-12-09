@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Bookmark, Camera, ChevronDown, Loader2, Plus, Trash2 } from "lucide-react";
-import { cleanFoodName, parseCustomFoodInput } from "@/lib/portionClassifier";
+import { cleanFoodName, cleanLoggedMealTitle, parseCustomFoodInput } from "@/lib/portionClassifier";
 import type { MacroEntry, MealType } from "@/types/nutrition";
 import type { MealMeta } from "./mealConfig";
 
@@ -193,7 +193,7 @@ export function MealCard({
                 >
                   <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                     <p className="text-xs font-semibold text-white group-hover/item:text-emerald-400 transition-colors break-words leading-snug">
-                      {item.name}
+                      {item.quantity ? cleanLoggedMealTitle(item.name, true).toUpperCase() : item.name}
                     </p>
                     {item.quantity && (
                       <span className="text-[10px] text-white/50 font-medium bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-full whitespace-nowrap">

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cleanFoodName,
+  cleanLoggedMealTitle,
   inferFoodPortionDefaults,
   isObsoleteProfile,
   parseCustomFoodInput,
@@ -89,5 +90,15 @@ describe("portionClassifier", () => {
       carbs: 20,
       fats: 5,
     });
+  });
+
+  it("strips duplicate quantity prefixes and parenthetical sizes from logged meal titles while keeping multi-item combos", () => {
+    expect(cleanLoggedMealTitle("2 PIECES EGG WHITES", true)).toBe("EGG WHITES");
+    expect(cleanLoggedMealTitle("2 EGG WHITES", true)).toBe("EGG WHITES");
+    expect(cleanLoggedMealTitle("CURD (200ML)", true)).toBe("CURD");
+    expect(cleanLoggedMealTitle("200ml Curd", true)).toBe("Curd");
+    expect(cleanLoggedMealTitle("DAL TADKA (1 ladle (~100ml))", true)).toBe("DAL TADKA");
+    expect(cleanLoggedMealTitle("2 EGGS & 1 BREAD", true)).toBe("2 EGGS & 1 BREAD");
+    expect(cleanLoggedMealTitle("Paneer 65", true)).toBe("Paneer 65");
   });
 });
