@@ -66,7 +66,7 @@ export function AgentActionCard({ action }: { action: AgentAction }) {
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-bold text-white tracking-tight">{action.title}</p>
+          <p className="text-xs font-bold text-white tracking-tight break-words">{action.title}</p>
           <span
             className={`inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${
               isError
@@ -76,7 +76,7 @@ export function AgentActionCard({ action }: { action: AgentAction }) {
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isError ? "bg-rose-400" : "bg-emerald-400 animate-pulse"
+                isError ? "bg-rose-400" : "bg-emerald-400"
               }`}
             />
             {isError ? "Failed" : "Verified"}

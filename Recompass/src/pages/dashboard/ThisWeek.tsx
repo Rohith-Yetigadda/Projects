@@ -48,12 +48,13 @@ export default function ThisWeek() {
     </div>
   );
 
-  const sortedMenu = [...menu.extractedData].sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day));
+  const sortedMenu = [...menu.extractedData].sort(
+    (a, b) => DAYS.indexOf((a.day || "").trim()) - DAYS.indexOf((b.day || "").trim())
+  );
   const selectedDayName = DAYS[selectedDay] || "";
   const dayPlan =
-    sortedMenu.find(d => d.day.toLowerCase() === selectedDayName.toLowerCase()) ||
-    sortedMenu[selectedDay] ||
-    sortedMenu[0];
+    sortedMenu.find(d => (d.day || "").trim().toLowerCase() === selectedDayName.toLowerCase()) ||
+    null;
 
   return (
     <div className="max-w-3xl mx-auto space-y-5 w-full min-w-0 pb-2 sm:pb-4 animate-in fade-in duration-500">

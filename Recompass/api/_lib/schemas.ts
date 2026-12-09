@@ -3,6 +3,7 @@ export const MENU_SCHEMA = {
   properties: {
     menu: {
       type: "array",
+      maxItems: 14,
       items: {
         type: "object",
         properties: {
@@ -186,7 +187,7 @@ export const PARSE_FOOD_SCHEMA = {
     quantity: { type: "number" },
     unit: {
       type: "string",
-      enum: ["pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp"],
+      enum: ["pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp", "box"],
     },
   },
   required: ["name", "category", "quantity", "unit"],
@@ -209,7 +210,7 @@ export const BATCH_PANTRY_CLASSIFY_SCHEMA = {
           quantity: { type: "number" },
           unit: {
             type: "string",
-            enum: ["pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp"],
+            enum: ["pcs", "g", "ml", "kg", "l", "slices", "packs", "scoops", "servings", "tbsp", "tsp", "box"],
           },
         },
         required: ["input", "name", "category", "quantity", "unit"],

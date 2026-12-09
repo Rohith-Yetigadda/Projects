@@ -67,10 +67,18 @@ export function useDailyLog(
   const [log, setLog] = useState<DayLog>(() =>
     cachedInitial ? sanitizeLogEntries(cachedInitial) : EMPTY_DAY_LOG
   );
+  const logRef = useRef<DayLog>(log);
   const [loading, setLoading] = useState(!cachedInitial);
   const [dateLoading, setDateLoading] = useState(false);
+  const dateLoadingRef = useRef(false);
+
+  useEffect(() => {
+    logRef.current = log;
+    dateLoadingRef.current = dateLoading;
+  }, [log, dateLoading]);
   const [estimating, setEstimating] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState<MealType | null>(null);
+  const analyzingRef = useRef<MealType | null>(null);
   const [loggingStapleKey, setLoggingStapleKey] = useState<string | null>(null);
   const [photoItems, setPhotoItems] = useState<PhotoAnalysisPromptState | null>(null);
 
@@ -155,9 +163,8 @@ export function useDailyLog(
         name?: string;
       }
     ) => {
-      if (dateLoading) return;
+      if (dateLoadingRef.current) return;
       const targetDate = selectedDateRef.current;
-      const baseLog = log;
       let finalFood = foodName;
       let finalQty = quantity;
 
@@ -169,19 +176,26 @@ export function useDailyLog(
         }
       }
 
-      if (precalculatedMacros && precalculatedMacros.calories > 0) {
+      if (precalculatedMacros && precalculatedMacros.calories >= 0) {
         const cleanName = precalculatedMacros.name || finalFood;
         const { name: _omit, ...macroValues } = precalculatedMacros;
         const entry: MacroEntry = {
-          id: Date.now().toString(),
+          id: Date.now().toString() + Math.random().toString(36).slice(2, 5),
           name: cleanName.toUpperCase(),
           quantity: finalQty || "1 serving",
           loggedAt: new Date().toISOString(),
           ...macroValues,
         };
-        const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+        const latest = logRef.current;
+        const newLog = { ...latest, [mealType]: [...(latest[mealType] || []), entry].slice(-100) };
+        logRef.current = newLog;
         if (targetDate === selectedDateRef.current) setLog(newLog);
-        persist(newLog, targetDate).catch(console.error);
+        try {
+          await persist(newLog, targetDate);
+        } catch (err) {
+          console.error("[useDailyLog.logWithQuantity] Save failed:", err);
+          showToast("Couldn't save meal entry. Please retry.", "warning", 3000);
+        }
         return;
       }
 
@@ -190,7 +204,7 @@ export function useDailyLog(
         const macros = await estimateFoodMacrosAI(finalFood, finalQty, isCustom);
         const cleanName = macros.name || finalFood;
         const entry: MacroEntry = {
-          id: Date.now().toString(),
+          id: Date.now().toString() + Math.random().toString(36).slice(2, 5),
           name: cleanName.toUpperCase(),
           quantity: finalQty || "1 serving",
           calories: macros.calories,
@@ -199,7 +213,9 @@ export function useDailyLog(
           fats: macros.fats,
           loggedAt: new Date().toISOString(),
         };
-        const newLog = { ...baseLog, [mealType]: [...(baseLog[mealType] || []), entry] };
+        const latest = logRef.current;
+        const newLog = { ...latest, [mealType]: [...(latest[mealType] || []), entry].slice(-100) };
+        logRef.current = newLog;
         if (targetDate === selectedDateRef.current) setLog(newLog);
         await persist(newLog, targetDate);
       } catch (e: any) {
@@ -213,37 +229,41 @@ export function useDailyLog(
         setEstimating(null);
       }
     },
-    [dateLoading, log, persist, showToast]
+    [persist, showToast]
   );
 
   const updateItem = useCallback(
     async (mealType: MealType, updated: MacroEntry) => {
-      if (dateLoading) return;
+      if (dateLoadingRef.current) return;
       const targetDate = selectedDateRef.current;
+      const latest = logRef.current;
       const newLog = {
-        ...log,
-        [mealType]: (log[mealType] || []).map(i => (i.id === updated.id ? updated : i)),
+        ...latest,
+        [mealType]: (latest[mealType] || []).map(i => (i.id === updated.id ? updated : i)),
       };
-      setLog(newLog);
+      logRef.current = newLog;
+      if (targetDate === selectedDateRef.current) setLog(newLog);
       await persist(newLog, targetDate);
     },
-    [dateLoading, log, persist]
+    [persist]
   );
 
   const removeItem = useCallback(
     async (mealType: MealType, id: string) => {
-      if (dateLoading) return;
+      if (dateLoadingRef.current) return;
       const targetDate = selectedDateRef.current;
-      const newLog = { ...log, [mealType]: (log[mealType] || []).filter(i => i.id !== id) };
-      setLog(newLog);
+      const latest = logRef.current;
+      const newLog = { ...latest, [mealType]: (latest[mealType] || []).filter(i => i.id !== id) };
+      logRef.current = newLog;
+      if (targetDate === selectedDateRef.current) setLog(newLog);
       await persist(newLog, targetDate);
     },
-    [dateLoading, log, persist]
+    [persist]
   );
 
   const logStaple = useCallback(
     async (targetMeal: MealType, staple: StapleMeal) => {
-      if (dateLoading) return;
+      if (dateLoadingRef.current) return;
       const targetDate = selectedDateRef.current;
       const logKey = `${targetMeal}:${staple.id}`;
       setLoggingStapleKey(logKey);
@@ -258,7 +278,9 @@ export function useDailyLog(
           fats: staple.fats,
           loggedAt: new Date().toISOString(),
         };
-        const newLog = { ...log, [targetMeal]: [...(log[targetMeal] || []), entry] };
+        const latest = logRef.current;
+        const newLog = { ...latest, [targetMeal]: [...(latest[targetMeal] || []), entry].slice(-100) };
+        logRef.current = newLog;
         if (targetDate === selectedDateRef.current) setLog(newLog);
         await persist(newLog, targetDate);
         showToast(
@@ -273,11 +295,13 @@ export function useDailyLog(
         setLoggingStapleKey(null);
       }
     },
-    [dateLoading, log, persist, showToast]
+    [persist, showToast]
   );
 
   const handlePhotoSelect = useCallback(
     (mealType: MealType, file: File, menu: MealPlan | null) => {
+      if (analyzingRef.current) return;
+      analyzingRef.current = mealType;
       setAnalyzing(mealType);
       const slotMenuRaw =
         mealType !== "snacks" && menu
@@ -287,8 +311,18 @@ export function useDailyLog(
           : [];
       const expectedMenuItems = Array.from(new Set(slotMenuRaw.map(cleanFoodName).filter(Boolean)));
 
+      const finishPhotoError = (msg: string) => {
+        showToast(msg, "warning", 4500);
+        analyzingRef.current = null;
+        setAnalyzing(null);
+      };
+
       const runAnalysis = async (base64: string, mimeType: string) => {
         try {
+          if (!base64) {
+            finishPhotoError("Could not read this image file. Please try another photo.");
+            return;
+          }
           const result = await analyzePlatePhotoAI(base64, mimeType, {
             mealType,
             dayName,
@@ -314,16 +348,29 @@ export function useDailyLog(
           console.error("[useDailyLog.handlePhotoSelect] Error:", err);
           showToast("Failed to analyze image. Please try again with a clearer photo!", "warning", 4500);
         } finally {
+          analyzingRef.current = null;
           setAnalyzing(null);
         }
+      };
+
+      const readRawFile = () => {
+        const reader = new FileReader();
+        reader.onload = ev =>
+          runAnalysis(((ev.target?.result as string) || "").split(",")[1] || "", file.type || "image/jpeg");
+        reader.onerror = () => finishPhotoError("Unable to read image file from disk.");
+        reader.readAsDataURL(file);
       };
 
       const objectUrl = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(objectUrl);
+        if (!img.width || !img.height) {
+          readRawFile();
+          return;
+        }
         const maxDim = 768;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const scale = Math.min(1, maxDim / Math.max(1, img.width, img.height));
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.round(img.width * scale));
         canvas.height = Math.max(1, Math.round(img.height * scale));
@@ -331,20 +378,14 @@ export function useDailyLog(
         if (ctx) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const compressed = canvas.toDataURL("image/jpeg", 0.75);
-          runAnalysis(compressed.split(",")[1], "image/jpeg");
+          runAnalysis(compressed.split(",")[1] || "", "image/jpeg");
         } else {
-          const reader = new FileReader();
-          reader.onload = ev =>
-            runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
-          reader.readAsDataURL(file);
+          readRawFile();
         }
       };
       img.onerror = () => {
         URL.revokeObjectURL(objectUrl);
-        const reader = new FileReader();
-        reader.onload = ev =>
-          runAnalysis(((ev.target?.result as string) || "").split(",")[1], file.type || "image/jpeg");
-        reader.readAsDataURL(file);
+        readRawFile();
       };
       img.src = objectUrl;
     },
@@ -353,7 +394,7 @@ export function useDailyLog(
 
   const confirmPhotoItems = useCallback(
     async (items: any[]) => {
-      if (!photoItems || dateLoading) return;
+      if (!photoItems || dateLoadingRef.current) return;
       const targetDate = selectedDateRef.current;
       const { mealType } = photoItems;
       const entries: MacroEntry[] = items.map(item => ({
@@ -368,12 +409,19 @@ export function useDailyLog(
           fats: Number(item.fats) || 0,
         }),
       }));
-      const newLog = { ...log, [mealType]: [...(log[mealType] || []), ...entries] };
-      setLog(newLog);
-      setPhotoItems(null);
-      await persist(newLog, targetDate);
+      const latest = logRef.current;
+      const newLog = { ...latest, [mealType]: [...(latest[mealType] || []), ...entries].slice(-100) };
+      logRef.current = newLog;
+      if (targetDate === selectedDateRef.current) setLog(newLog);
+      try {
+        await persist(newLog, targetDate);
+        setPhotoItems(null);
+      } catch (err) {
+        console.error("[useDailyLog.confirmPhotoItems] Save failed:", err);
+        showToast("Couldn't save detected meals. Please try again.", "warning", 3500);
+      }
     },
-    [photoItems, dateLoading, log, persist]
+    [photoItems, persist, showToast]
   );
 
   const totals = useMemo(() => recalculateDayTotals(log), [log]);

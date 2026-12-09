@@ -56,7 +56,7 @@
     box-sizing: border-box;
   }
 
-  body {
+  html, body {
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
@@ -65,6 +65,17 @@
     min-height: 100vh;
     letter-spacing: -0.015em;
     overflow-x: clip;
+  }
+
+  /* Prevent forced viewport zoom on iOS Safari when focusing compact inputs */
+  @supports (-webkit-touch-callout: none) {
+    @media (max-width: 767px) {
+      input:not([type="checkbox"]):not([type="radio"]),
+      textarea,
+      select {
+        font-size: 16px !important;
+      }
+    }
   }
 
   h1, h2, h3, h4 {
@@ -158,6 +169,52 @@
 
   .pb-safe {
     padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  /* Lightweight entrance animation utilities (replaces missing tailwindcss-animate) */
+  @keyframes recom-enter {
+    from {
+      opacity: var(--enter-opacity, 0);
+      transform: translate3d(0, var(--enter-y, 0), 0) scale(var(--enter-scale, 1));
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  .animate-in {
+    animation-name: recom-enter;
+    animation-duration: var(--enter-duration, 250ms);
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-fill-mode: both;
+  }
+  .fade-in {
+    --enter-opacity: 0;
+  }
+  .zoom-in-95 {
+    --enter-scale: 0.95;
+  }
+  .slide-in-from-top-2 {
+    --enter-y: -0.5rem;
+  }
+  .slide-in-from-top-4 {
+    --enter-y: -1rem;
+  }
+  .duration-200 {
+    --enter-duration: 200ms;
+  }
+  .duration-300 {
+    --enter-duration: 300ms;
+  }
+  .duration-500 {
+    --enter-duration: 450ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-in {
+      animation: none !important;
+    }
   }
 
   /* Sleek custom scrollbar */

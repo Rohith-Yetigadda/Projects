@@ -31,11 +31,18 @@ RULES:
 2. Extract all 7 days (Monday through Sunday) with Breakfast, Lunch, and Dinner arrays.
 3. Title Case every food name cleanly (e.g. "Dal Tadka", "Aloo Gobi", "Steam Rice").`;
 
+export const CHAT_PORTION_RULE = `MESS PORTION RULES (ALWAYS follow when recommending food quantities — NEVER use "bowl" or "katori"):
+- Dal, curries, sambar, gravy, curd, raita, soup: always measure in "ladle" (~100ml per ladle) or "half ladle".
+- Rice, biryani, pulao, khichdi: always measure in "paddle" (~150g per paddle) or "half paddle".
+- Beverages/milk/chai/coffee/shakes: "cup" (150ml) or "mug" (250ml).
+- Rotis, chapatis, eggs, idlis, dosas, fruits, sweets: "piece(s)".
+- Dry sabzi, poha, upma, oats, salad: "serving".`;
+
 export function buildEstimateMacrosPrompt(foodName: string): string {
   return `Estimate realistic macronutrients for: "${foodName}".
 RULES:
 1. "name": concise UPPERCASE title (e.g. "DAL MAKHANI", "2 EGGS & 1 BREAD").
-2. Scale calories, protein, carbs, fats strictly in proportion to requested quantity/multi-item combo (e.g. 100ml milk ~65 kcal, 250ml milk ~165 kcal, 1 ladle ~100ml dal vs 2 ladles).
+2. Scale calories, protein, carbs, fats strictly in proportion to requested quantity/multi-item combo (e.g. 1 ladle dal ~100ml, 1 paddle rice ~150g, 1 cup 150ml, 1 mug 250ml, 1 chapati ~35-40g, 1 boiled egg ~50g).
 3. If purely gibberish/non-food (e.g. "asdfg123"), return {"error":"INVALID_FOOD","name":"","calories":0,"protein":0,"carbs":0,"fats":0}.`;
 }
 
@@ -69,7 +76,8 @@ CONTEXT:
 - Remaining Budget: ${JSON.stringify(params.remaining)}
 - Goal: ${params.goal || "maintain"}
 - Pantry: ${JSON.stringify(params.pantryItems)}
-Recommend specific compliant menu/pantry items optimizing remaining protein inside remaining calories.`;
+${CHAT_PORTION_RULE}
+Recommend specific compliant menu/pantry items optimizing remaining protein inside remaining calories using mess units (never "bowl").`;
 }
 
 export function buildGenerateRecipesPrompt(params: {

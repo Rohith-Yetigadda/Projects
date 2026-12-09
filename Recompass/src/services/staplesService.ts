@@ -16,14 +16,15 @@ export async function getStaples(uid: string): Promise<StapleMeal[]> {
 }
 
 export async function saveStaples(uid: string, items: StapleMeal[]): Promise<void> {
+  const capped = Array.isArray(items) ? items.slice(0, 150) : [];
   if (isDemoUserId(uid)) {
-    getDemoState().staples = structuredClone(items);
+    getDemoState().staples = structuredClone(capped);
     return;
   }
   await setDoc(
     doc(db, "users", uid, "staples", "current"),
-    { items, lastUpdated: new Date().toISOString() },
+    { items: capped, lastUpdated: new Date().toISOString() },
     { merge: true }
   );
-  setCachedData("user_staples", items);
+  setCachedData("user_staples", capped);
 }

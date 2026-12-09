@@ -9,6 +9,8 @@ export interface CookPreferencesState {
   customGear: string[];
 }
 
+const DEMO_RECIPES_SESSION_KEY = "recompass_demo_generated_recipes";
+
 export function readLocalCookPreferences(uid: string): CookPreferencesState {
   if (isDemoUserId(uid)) {
     const state = getDemoState();
@@ -21,11 +23,21 @@ export function readLocalCookPreferences(uid: string): CookPreferencesState {
   let localGear: string[] = [];
   try {
     const rawSaved = localStorage.getItem(`recompass_saved_recipes_${uid}`);
-    if (rawSaved) localSaved = JSON.parse(rawSaved);
+    if (rawSaved) {
+      const parsed = JSON.parse(rawSaved);
+      if (Array.isArray(parsed)) {
+        localSaved = parsed.filter(r => r && typeof r === "object" && typeof r.id === "string").slice(0, 100);
+      }
+    }
     const rawGear =
       localStorage.getItem(`recompass_custom_gear_${uid}`) ||
       localStorage.getItem("recompass_custom_gear");
-    if (rawGear) localGear = JSON.parse(rawGear);
+    if (rawGear) {
+      const parsedGear = JSON.parse(rawGear);
+      if (Array.isArray(parsedGear)) {
+        localGear = parsedGear.map(x => String(x || "").trim()).filter(Boolean).slice(0, 50);
+      }
+    }
   } catch {
     // Ignore local storage errors
   }
@@ -45,9 +57,13 @@ export async function getCookPreferences(uid: string): Promise<CookPreferencesSt
     const snap = await getDoc(doc(db, "users", uid, "cook", "preferences"));
     if (snap.exists()) {
       const d = snap.data();
-      const cloudSaved = Array.isArray(d.savedRecipes) ? (d.savedRecipes as Recipe[]) : localSaved;
+      const cloudSaved = Array.isArray(d.savedRecipes)
+        ? (d.savedRecipes as Recipe[]).filter(r => r && typeof r === "object").slice(0, 100)
+        : localSaved;
       const cloudGear = Array.isArray(d.customGear)
-        ? Array.from(new Set([...localGear, ...(d.customGear as string[])]))
+        ? Array.from(
+            new Set([...localGear, ...(d.customGear as string[]).map(x => String(x || "").trim()).filter(Boolean)])
+          ).slice(0, 50)
         : localGear;
 
       if (!(cloudSaved.length === 0 && localSaved.length > 0)) {
@@ -76,26 +92,34 @@ export async function saveCookPreferences(
   uid: string,
   updates: Partial<CookPreferencesState>
 ): Promise<void> {
+  const sanitizedUpdates: Partial<CookPreferencesState> = {};
+  if (updates.savedRecipes !== undefined) {
+    sanitizedUpdates.savedRecipes = updates.savedRecipes.slice(0, 100);
+  }
+  if (updates.customGear !== undefined) {
+    sanitizedUpdates.customGear = updates.customGear.map(x => String(x || "").trim()).filter(Boolean).slice(0, 50);
+  }
+
   if (isDemoUserId(uid)) {
-    if (updates.savedRecipes !== undefined) {
-      getDemoState().savedRecipes = structuredClone(updates.savedRecipes);
+    if (sanitizedUpdates.savedRecipes !== undefined) {
+      getDemoState().savedRecipes = structuredClone(sanitizedUpdates.savedRecipes);
     }
-    if (updates.customGear !== undefined) {
-      getDemoState().customGear = [...updates.customGear];
+    if (sanitizedUpdates.customGear !== undefined) {
+      getDemoState().customGear = [...sanitizedUpdates.customGear];
     }
     return;
   }
 
-  if (updates.savedRecipes !== undefined) {
+  if (sanitizedUpdates.savedRecipes !== undefined) {
     try {
-      localStorage.setItem(`recompass_saved_recipes_${uid}`, JSON.stringify(updates.savedRecipes));
+      localStorage.setItem(`recompass_saved_recipes_${uid}`, JSON.stringify(sanitizedUpdates.savedRecipes));
     } catch {
       // Ignore quota errors
     }
   }
-  if (updates.customGear !== undefined) {
+  if (sanitizedUpdates.customGear !== undefined) {
     try {
-      localStorage.setItem(`recompass_custom_gear_${uid}`, JSON.stringify(updates.customGear));
+      localStorage.setItem(`recompass_custom_gear_${uid}`, JSON.stringify(sanitizedUpdates.customGear));
     } catch {
       // Ignore quota errors
     }
@@ -104,7 +128,7 @@ export async function saveCookPreferences(
   await setDoc(
     doc(db, "users", uid, "cook", "preferences"),
     {
-      ...updates,
+      ...sanitizedUpdates,
       lastUpdated: new Date().toISOString(),
     },
     { merge: true }
@@ -112,27 +136,39 @@ export async function saveCookPreferences(
 }
 
 export function readCachedGeneratedRecipes(uid: string): Recipe[] {
-  if (isDemoUserId(uid)) return [];
   try {
+    if (isDemoUserId(uid)) {
+      const raw = sessionStorage.getItem(DEMO_RECIPES_SESSION_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed.slice(0, 20) as Recipe[]) : [];
+    }
     const raw = localStorage.getItem(`recompass_generated_recipes_${uid}`);
-    return raw ? (JSON.parse(raw) as Recipe[]) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed.slice(0, 20) as Recipe[]) : [];
   } catch {
     return [];
   }
 }
 
 export function writeCachedGeneratedRecipes(uid: string, recipes: Recipe[]): void {
-  if (isDemoUserId(uid)) return;
+  const capped = Array.isArray(recipes) ? recipes.slice(0, 20) : [];
   try {
-    localStorage.setItem(`recompass_generated_recipes_${uid}`, JSON.stringify(recipes));
+    if (isDemoUserId(uid)) {
+      sessionStorage.setItem(DEMO_RECIPES_SESSION_KEY, JSON.stringify(capped));
+      return;
+    }
+    localStorage.setItem(`recompass_generated_recipes_${uid}`, JSON.stringify(capped));
   } catch {
     // Ignore quota errors
   }
 }
 
 export function clearCachedGeneratedRecipes(uid: string): void {
-  if (isDemoUserId(uid)) return;
   try {
+    if (isDemoUserId(uid)) {
+      sessionStorage.removeItem(DEMO_RECIPES_SESSION_KEY);
+      return;
+    }
     localStorage.removeItem(`recompass_generated_recipes_${uid}`);
     localStorage.removeItem("recompass_generated_recipes");
   } catch {

@@ -22,7 +22,9 @@ export interface MacroCue {
 }
 
 export function getMacroStatusCue(key: string, current: number, target: number): MacroCue {
-  const pct = Math.round((current / Math.max(1, target)) * 100);
+  const safeCurrent = Number.isFinite(current) ? Math.max(0, current) : 0;
+  const safeTarget = Number.isFinite(target) && target > 0 ? target : 1;
+  const pct = Math.round((safeCurrent / safeTarget) * 100);
 
   if (key === "calories") {
     if (pct > 110) {

@@ -33,14 +33,22 @@ export interface CalculatedTargets {
   formula: "katch_mcardle" | "mifflin_st_jeor";
 }
 
+function parseFiniteNum(raw: unknown, fallback: number): number {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function calculateMacroTargets(profile: UserVitals | null | undefined): CalculatedTargets {
   // 1. If manual override is explicitly enabled
-  const isCustomEnabled = profile?.targetOverrides?.enabled === true || String(profile?.targetOverrides?.enabled) === "true";
+  const isCustomEnabled =
+    profile?.targetOverrides?.enabled === true ||
+    String(profile?.targetOverrides?.enabled).toLowerCase().trim() === "true";
   if (isCustomEnabled) {
-    const calories = Number(profile?.targetOverrides?.calories) || 2000;
-    const protein = Number(profile?.targetOverrides?.protein) || 120;
-    const carbs = Number(profile?.targetOverrides?.carbs) || 200;
-    const fats = Number(profile?.targetOverrides?.fats) || 60;
+    const calories = parseFiniteNum(profile?.targetOverrides?.calories, 2000);
+    const protein = parseFiniteNum(profile?.targetOverrides?.protein, 120);
+    const carbs = parseFiniteNum(profile?.targetOverrides?.carbs, 200);
+    const fats = parseFiniteNum(profile?.targetOverrides?.fats, 60);
 
     return {
       calories: Math.max(800, Math.round(calories)),
@@ -55,49 +63,53 @@ export function calculateMacroTargets(profile: UserVitals | null | undefined): C
   }
 
   // 2. Parse biometric parameters with safe fallbacks
-  const weight = Math.max(35, parseFloat(String(profile?.weight || 70)) || 70);
-  const height = Math.max(120, parseFloat(String(profile?.height || 170)) || 170);
-  const age = Math.max(14, parseFloat(String(profile?.age || 21)) || 21);
-  const isFemale = profile?.gender === "female";
+  const weight = Math.min(300, Math.max(35, parseFiniteNum(profile?.weight, 70)));
+  const height = Math.min(250, Math.max(120, parseFiniteNum(profile?.height, 170)));
+  const age = Math.min(120, Math.max(14, parseFiniteNum(profile?.age, 21)));
+  const isFemale = String(profile?.gender || "").toLowerCase().trim() === "female";
 
   // Body Fat is OPTIONAL:
   // Check if valid body fat percentage is supplied (between 5% and 55%)
   const rawBf = profile?.bodyFat;
-  const hasValidBodyFat = rawBf !== undefined && rawBf !== null && String(rawBf).trim() !== "" && !isNaN(parseFloat(String(rawBf)));
-  const parsedBf = hasValidBodyFat ? parseFloat(String(rawBf)) : null;
+  const parsedBfNum =
+    rawBf !== undefined && rawBf !== null && String(rawBf).trim() !== ""
+      ? parseFloat(String(rawBf))
+      : NaN;
+  const parsedBf = Number.isFinite(parsedBfNum) ? parsedBfNum : null;
 
   let bmr: number;
   let formula: "katch_mcardle" | "mifflin_st_jeor";
 
   if (parsedBf !== null && parsedBf >= 5 && parsedBf <= 55) {
     // Katch-McArdle Formula (Lean Body Mass based)
-    const lbm = weight * (1 - (parsedBf / 100));
-    bmr = 370 + (21.6 * lbm);
+    const lbm = weight * (1 - parsedBf / 100);
+    bmr = 370 + 21.6 * lbm;
     formula = "katch_mcardle";
   } else {
     // Mifflin-St Jeor Equation (Standard when body fat % is unknown/omitted)
     bmr = isFemale
-      ? (10 * weight) + (6.25 * height) - (5 * age) - 161
-      : (10 * weight) + (6.25 * height) - (5 * age) + 5;
+      ? 10 * weight + 6.25 * height - 5 * age - 161
+      : 10 * weight + 6.25 * height - 5 * age + 5;
     formula = "mifflin_st_jeor";
   }
 
-  // Activity Multiplier
+  // Activity Multiplier (case-insensitive)
+  const act = String(profile?.activity || "").toLowerCase().trim();
   let activityMultiplier = 1.45; // Default active student (walking campus, hostel life)
-  if (profile?.activity === "sedentary") activityMultiplier = 1.2;
-  else if (profile?.activity === "light") activityMultiplier = 1.375;
-  else if (profile?.activity === "moderate") activityMultiplier = 1.55;
-  else if (profile?.activity === "very_active") activityMultiplier = 1.725;
+  if (act === "sedentary") activityMultiplier = 1.2;
+  else if (act === "light") activityMultiplier = 1.375;
+  else if (act === "moderate") activityMultiplier = 1.55;
+  else if (act === "very_active") activityMultiplier = 1.725;
 
   const tdee = bmr * activityMultiplier;
-  const rawGoal = (profile?.goal || "maintain").toLowerCase();
+  const rawGoal = String(profile?.goal || "maintain").toLowerCase().trim();
 
   let targetCals = tdee;
   let targetProtein = weight * 1.6;
 
   if (rawGoal.includes("muscle")) {
     // Hypertrophy surplus: +300 kcal, 2.2g/kg protein
-    targetCals = tdee + 300;
+    targetCals = Math.max(800, tdee + 300);
     targetProtein = weight * 2.2;
   } else if (rawGoal.includes("recomp")) {
     // Body Recomposition: -175 kcal deficit, 2.0g/kg protein for simultaneous fat loss & muscle synthesis
@@ -109,7 +121,7 @@ export function calculateMacroTargets(profile: UserVitals | null | undefined): C
     targetProtein = weight * 2.0;
   } else {
     // Maintenance: 100% TDEE, 1.6g/kg protein
-    targetCals = tdee;
+    targetCals = Math.max(800, tdee);
     targetProtein = weight * 1.6;
   }
 

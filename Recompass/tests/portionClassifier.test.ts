@@ -9,21 +9,29 @@ import {
 } from "@/lib/portionClassifier";
 
 describe("portionClassifier", () => {
-  it("strips hostel mess annotations and leading/trailing counts cleanly", () => {
+  it("strips hostel mess annotations while preserving trailing dish numbers like Paneer 65", () => {
     expect(cleanFoodName("2 pcs Paneer Tikka (Special)")).toBe("Paneer Tikka");
     expect(cleanFoodName("Aloo Paratha - 2 nos")).toBe("Aloo Paratha");
     expect(cleanFoodName("Boiled Egg (2)")).toBe("Boiled Egg");
+    expect(cleanFoodName("Paneer 65")).toBe("Paneer 65");
+    expect(cleanFoodName("Gobi 65")).toBe("Gobi 65");
+    expect(cleanFoodName("Roti 2 pcs")).toBe("Roti");
   });
 
-  it("parses quantity multipliers across mess containers and weights", () => {
+  it("parses quantity multipliers including mixed fractions, metric weights, and cup drinks", () => {
     expect(parseQuantityMultiplier("half ladle", "Dal Tadka")).toBe(0.5);
     expect(parseQuantityMultiplier("2 paddles", "Jeera Rice")).toBe(2);
     expect(parseQuantityMultiplier("1 mug (250ml)", "Milk")).toBeCloseTo(1.67, 2);
+    expect(parseQuantityMultiplier("250ml", "Milk")).toBeCloseTo(1.67, 2);
+    expect(parseQuantityMultiplier("half mug (125ml)", "Milk")).toBe(0.83);
+    expect(parseQuantityMultiplier("1 1/2 cups", "Masala Chai")).toBe(1.5);
+    expect(parseQuantityMultiplier("30 ml", "Dal Tadka")).toBe(0.3);
+    expect(parseQuantityMultiplier("50 g", "Paneer")).toBe(0.33);
     expect(parseQuantityMultiplier("200ml", "Dal Fry")).toBe(2);
     expect(parseQuantityMultiplier("300g", "Paneer")).toBe(2);
   });
 
-  it("parses custom food input into food name and quantity while keeping compound dishes intact", () => {
+  it("parses custom food input including unicode names while keeping compound dishes intact", () => {
     expect(parseCustomFoodInput("2 chapatis")).toEqual({
       foodName: "chapatis",
       quantity: "2 pieces",
@@ -35,6 +43,10 @@ describe("portionClassifier", () => {
     expect(parseCustomFoodInput("rice and dal")).toEqual({
       foodName: "rice and dal",
       quantity: "",
+    });
+    expect(parseCustomFoodInput("2 इडली")).toEqual({
+      foodName: "इडली",
+      quantity: "2 pieces",
     });
   });
 
@@ -64,12 +76,18 @@ describe("portionClassifier", () => {
     expect(isObsoleteProfile({ ...dal, estimatedMacros: { calories: 140, protein: 7, carbs: 18, fats: 4 } }, "Dal Tadka")).toBe(false);
   });
 
-  it("sanitizes macro records and derives calories when omitted", () => {
+  it("sanitizes macro records, guards NaN/Infinity, and derives calories when omitted", () => {
     expect(sanitizeMacros({ calories: -50, protein: 25, carbs: 30, fats: 10 })).toEqual({
       calories: 310, // 25*4 + 30*4 + 10*9
       protein: 25,
       carbs: 30,
       fats: 10,
+    });
+    expect(sanitizeMacros({ calories: Infinity, protein: NaN, carbs: 20, fats: 5 })).toEqual({
+      calories: 125,
+      protein: 0,
+      carbs: 20,
+      fats: 5,
     });
   });
 });

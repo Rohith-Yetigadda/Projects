@@ -7,6 +7,7 @@ export interface AuthContextType {
   userProfile: UserProfile | null;
   loading: boolean;
   isDemo: boolean;
+  profileLoadError: boolean;
   refreshProfile: () => Promise<void>;
   enterDemoMode: () => void;
   exitDemoMode: () => void;
@@ -17,6 +18,7 @@ export const AuthContext = createContext<AuthContextType>({
   userProfile: null,
   loading: true,
   isDemo: false,
+  profileLoadError: false,
   refreshProfile: async () => {},
   enterDemoMode: () => {},
   exitDemoMode: () => {},

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { getQuickPortionPresets, parseQuantityMultiplier } from "@/lib/portionClassifier";
@@ -35,6 +35,8 @@ export function EditLogItemModal({
   const [carbs, setCarbs] = useState(item.carbs.toString());
   const [fats, setFats] = useState(item.fats.toString());
   const [recalculating, setRecalculating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const savedRef = useRef(false);
 
   const portionInfo = useMemo(() => getQuickPortionPresets(name), [name]);
 
@@ -43,20 +45,33 @@ export function EditLogItemModal({
     const newMult = parseQuantityMultiplier(preset, name) || 1;
     const ratio = newMult / prevMult;
     setQuantity(preset);
-    if (item.calories > 0 && ratio > 0 && isFinite(ratio)) {
-      const curCal = parseFloat(calories) || item.calories;
-      const curPro = parseFloat(protein) || item.protein;
-      const curCar = parseFloat(carbs) || item.carbs;
-      const curFat = parseFloat(fats) || item.fats;
-      setCalories(Math.max(10, Math.round(curCal * ratio)).toString());
-      setProtein((Math.max(0, Math.round(curPro * ratio * 10) / 10)).toString());
-      setCarbs((Math.max(0, Math.round(curCar * ratio * 10) / 10)).toString());
-      setFats((Math.max(0, Math.round(curFat * ratio * 10) / 10)).toString());
+    if (ratio > 0 && isFinite(ratio)) {
+      const curCal = Number(calories);
+      const curPro = Number(protein);
+      const curCar = Number(carbs);
+      const curFat = Number(fats);
+      if (Number.isFinite(curCal) && curCal > 0) {
+        setCalories(Math.max(0, Math.round(curCal * ratio)).toString());
+      }
+      if (Number.isFinite(curPro) && curPro >= 0) {
+        setProtein((Math.max(0, Math.round(curPro * ratio * 10) / 10)).toString());
+      }
+      if (Number.isFinite(curCar) && curCar >= 0) {
+        setCarbs((Math.max(0, Math.round(curCar * ratio * 10) / 10)).toString());
+      }
+      if (Number.isFinite(curFat) && curFat >= 0) {
+        setFats((Math.max(0, Math.round(curFat * ratio * 10) / 10)).toString());
+      }
     }
   };
 
   const handleRecalculate = async () => {
+    if (!name.trim()) {
+      setError("Enter a food name first.");
+      return;
+    }
     setRecalculating(true);
+    setError(null);
     try {
       const cleanQty = quantity.length > 25 ? "1 serving" : quantity.trim();
       const query = cleanQty ? `${cleanQty} ${name.trim()}` : name.trim();
@@ -66,22 +81,37 @@ export function EditLogItemModal({
       setCarbs(macros.carbs.toString());
       setFats(macros.fats.toString());
       if (macros.name) setName(macros.name);
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      setError(
+        e?.message === "INVALID_FOOD"
+          ? "Couldn't recognize that food item. Adjust macros manually."
+          : "AI recalculation failed. Please try again or edit manually."
+      );
     } finally {
       setRecalculating(false);
     }
   };
 
   const handleSave = () => {
+    const cleanedName = name.trim();
+    if (!cleanedName) {
+      setError("Food name cannot be empty.");
+      return;
+    }
+    if (savedRef.current) return;
+    savedRef.current = true;
+    const calNum = Number(calories);
+    const proNum = Number(protein);
+    const carbNum = Number(carbs);
+    const fatNum = Number(fats);
     onSave({
       ...item,
-      name: name.trim().toUpperCase(),
-      quantity: quantity.trim().length > 25 ? "1 serving" : quantity.trim(),
-      calories: Math.max(0, parseInt(calories, 10) || 0),
-      protein: Math.max(0, parseFloat(protein) || 0),
-      carbs: Math.max(0, parseFloat(carbs) || 0),
-      fats: Math.max(0, parseFloat(fats) || 0),
+      name: cleanedName.slice(0, 120).toUpperCase(),
+      quantity: quantity.trim().length > 25 ? "1 serving" : quantity.trim() || "1 serving",
+      calories: Math.max(0, Math.min(20_000, Number.isFinite(calNum) ? Math.round(calNum) : 0)),
+      protein: Math.max(0, Math.min(2_000, Number.isFinite(proNum) ? Math.round(proNum * 10) / 10 : 0)),
+      carbs: Math.max(0, Math.min(3_000, Number.isFinite(carbNum) ? Math.round(carbNum * 10) / 10 : 0)),
+      fats: Math.max(0, Math.min(1_000, Number.isFinite(fatNum) ? Math.round(fatNum * 10) / 10 : 0)),
     });
   };
 
@@ -94,7 +124,7 @@ export function EditLogItemModal({
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-sm bg-[#121418] border border-white/[0.08] rounded-3xl p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200"
+        className="w-full max-w-sm max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#121418] border border-white/[0.08] rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -108,11 +138,17 @@ export function EditLogItemModal({
             type="button"
             onClick={onCancel}
             aria-label="Close edit food modal"
-            className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors"
+            className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {error && (
+          <p className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300">
+            {error}
+          </p>
+        )}
 
         <div className="space-y-3.5">
           <div>

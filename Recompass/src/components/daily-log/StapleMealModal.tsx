@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, Sparkles, X } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { estimateFoodMacrosAI } from "@/services/logService";
@@ -47,8 +47,15 @@ export function StapleMealModal({
   const [fats, setFats] = useState(staple?.fats !== undefined ? staple.fats.toString() : "");
   const [isCalculating, setIsCalculating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const savedRef = useRef(false);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) savedRef.current = false;
+  }, [isOpen]);
+
+  if (!isOpen) {
+    return null;
+  }
 
   const handleCalculateWithAI = async () => {
     const query = recipe.trim() || name.trim();
@@ -84,16 +91,22 @@ export function StapleMealModal({
       setError("Please provide a name for this custom food.");
       return;
     }
+    if (savedRef.current) return;
+    savedRef.current = true;
+    const calNum = Number(calories);
+    const proNum = Number(protein);
+    const carbNum = Number(carbs);
+    const fatNum = Number(fats);
     const finalStaple: StapleMeal = {
       id: staple?.id || "staple_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
-      name: name.trim().toUpperCase(),
-      recipe: recipe.trim() || name.trim(),
-      portionSize: portionSize.trim() || "1 serving",
+      name: name.trim().slice(0, 120).toUpperCase(),
+      recipe: (recipe.trim() || name.trim()).slice(0, 300),
+      portionSize: (portionSize.trim() || "1 serving").slice(0, 40),
       mealType,
-      calories: Math.max(0, parseInt(calories, 10) || 0),
-      protein: Math.max(0, parseFloat(protein) || 0),
-      carbs: Math.max(0, parseFloat(carbs) || 0),
-      fats: Math.max(0, parseFloat(fats) || 0),
+      calories: Math.max(0, Math.min(20_000, Number.isFinite(calNum) ? Math.round(calNum) : 0)),
+      protein: Math.max(0, Math.min(2_000, Number.isFinite(proNum) ? Math.round(proNum * 10) / 10 : 0)),
+      carbs: Math.max(0, Math.min(3_000, Number.isFinite(carbNum) ? Math.round(carbNum * 10) / 10 : 0)),
+      fats: Math.max(0, Math.min(1_000, Number.isFinite(fatNum) ? Math.round(fatNum * 10) / 10 : 0)),
       createdAt: staple?.createdAt || new Date().toISOString(),
     };
     onSave(finalStaple);
@@ -159,7 +172,7 @@ export function StapleMealModal({
             <button
               type="button"
               onClick={handleCalculateWithAI}
-              disabled={isCalculating || !recipe.trim()}
+              disabled={isCalculating || (!recipe.trim() && !name.trim())}
               className="mt-1.5 w-full py-2.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40 text-xs font-bold transition-all flex items-center justify-center gap-2"
             >
               {isCalculating ? (

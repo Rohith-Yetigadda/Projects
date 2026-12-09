@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useNavigate, Navigate, Link } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { signInWithGoogleProvider, signUpWithEmail } from "@/services/authService";
-import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2 } from "lucide-react";
+import { Eye, EyeOff, AlertCircle, ArrowLeft, Loader2, Sparkles } from "lucide-react";
 
 export default function Signup() {
   const [name, setName] = useState("");
@@ -16,10 +16,10 @@ export default function Signup() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
-  const { currentUser, userProfile } = useAuth();
+  const { currentUser, userProfile, isDemo, enterDemoMode } = useAuth();
 
-  // If already logged in, redirect to app or onboarding
-  if (currentUser) {
+  // If already logged in with a real account, redirect to app or onboarding
+  if (currentUser && !isDemo) {
     if (!userProfile?.onboardingComplete) {
       return <Navigate to="/onboarding" replace />;
     }
@@ -28,9 +28,14 @@ export default function Signup() {
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || !password || !name) return;
-    if (password.length < 6) {
-      setError("Password should be at least 6 characters.");
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedName) {
+      setError("Please enter your full name and valid email address.");
+      return;
+    }
+    if (password.trim().length < 6) {
+      setError("Password should be at least 6 non-whitespace characters.");
       return;
     }
     if (password !== confirmPassword) {
@@ -40,7 +45,7 @@ export default function Signup() {
     try {
       setError("");
       setLoading(true);
-      await signUpWithEmail(name, email, password);
+      await signUpWithEmail(trimmedName, trimmedEmail, password);
       navigate("/onboarding");
     } catch (err: any) {
       console.error("Signup error:", err);
@@ -78,7 +83,7 @@ export default function Signup() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-hidden selection:bg-emerald-500/30 selection:text-emerald-300 font-sans">
+    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-x-clip selection:bg-emerald-500/30 selection:text-emerald-300 font-sans">
       
       {/* Ambient background glows */}
       <div className="absolute top-1/4 -right-40 w-96 h-96 bg-emerald-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
@@ -145,10 +150,11 @@ export default function Signup() {
           {/* Form */}
           <form onSubmit={handleSignup} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+              <label htmlFor="signup-name" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                 Full Name
               </label>
               <input
+                id="signup-name"
                 type="text"
                 required
                 value={name}
@@ -159,10 +165,11 @@ export default function Signup() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+              <label htmlFor="signup-email" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                 Email Address
               </label>
               <input
+                id="signup-email"
                 type="email"
                 required
                 value={email}
@@ -173,11 +180,12 @@ export default function Signup() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+              <label htmlFor="signup-password" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                 Password
               </label>
               <div className="relative">
                 <input
+                  id="signup-password"
                   type={showPassword ? "text" : "password"}
                   required
                   minLength={6}
@@ -189,7 +197,8 @@ export default function Signup() {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-white/40 hover:text-white transition-colors"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -197,11 +206,12 @@ export default function Signup() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+              <label htmlFor="signup-confirm-password" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                 Confirm Password
               </label>
               <div className="relative">
                 <input
+                  id="signup-confirm-password"
                   type={showConfirmPassword ? "text" : "password"}
                   required
                   minLength={6}
@@ -213,7 +223,8 @@ export default function Signup() {
                 <button
                   type="button"
                   onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors"
+                  aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-white/40 hover:text-white transition-colors"
                 >
                   {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -235,6 +246,20 @@ export default function Signup() {
               )}
             </button>
           </form>
+
+          {/* Interactive Demo Sandbox */}
+          <button
+            type="button"
+            disabled={loading || googleLoading}
+            onClick={() => {
+              enterDemoMode();
+              navigate("/app");
+            }}
+            className="w-full h-10 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Try Sample Demo (No Sign-Up)</span>
+          </button>
 
           {/* Footer inside card */}
           <div className="pt-4 border-t border-white/[0.06] text-center text-xs text-white/50">

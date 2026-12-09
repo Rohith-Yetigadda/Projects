@@ -26,6 +26,10 @@ export const CategoryDropdown: React.FC<CategoryDropdownProps> = ({
   const updatePosition = useCallback(() => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      setIsOpen(false);
+      return;
+    }
     const spaceBelow = window.innerHeight - rect.bottom;
     const placeAbove = spaceBelow < ESTIMATED_HEIGHT && rect.top > spaceBelow;
     const top = placeAbove ? rect.top - 6 : rect.bottom + 6;
@@ -76,6 +80,8 @@ export const CategoryDropdown: React.FC<CategoryDropdownProps> = ({
       <button
         ref={buttonRef}
         type="button"
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
         onClick={(e) => {
           e.stopPropagation();
           if (!isOpen) updatePosition();

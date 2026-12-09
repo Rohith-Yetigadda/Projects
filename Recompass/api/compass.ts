@@ -1,6 +1,6 @@
 import { AuthError, getClientIp, verifyFirebaseBearerToken } from "./_lib/auth.js";
 import { executeCompassAction } from "./_lib/compassHandlers.js";
-import { GeminiUpstreamAuthError } from "./_lib/geminiClient.js";
+import { GeminiMalformedOutputError, GeminiUpstreamAuthError } from "./_lib/geminiClient.js";
 import { checkSlidingWindowLimit } from "./_lib/rateLimit.js";
 import { CompassRequestSchema } from "../src/shared/schemas.js";
 
@@ -15,9 +15,9 @@ export const config = {
 };
 
 const USER_RATE_LIMIT_MAX = 30;
-const IP_RATE_LIMIT_MAX = 60;
+const IP_RATE_LIMIT_MAX = 90;
 const RATE_WINDOW_MS = 60_000;
-const MAX_SERIALIZED_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_SERIALIZED_BODY_BYTES = 15 * 1024 * 1024;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
@@ -26,16 +26,24 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    // 1. Authenticate caller via verified Firebase Bearer ID token
+    // 1. Pre-auth IP sliding-window limit mitigates unauthenticated JWT floods
+    const ip = getClientIp(req);
+    const ipLimit = checkSlidingWindowLimit(`ip:${ip}`, IP_RATE_LIMIT_MAX, RATE_WINDOW_MS);
+    if (!ipLimit.allowed) {
+      res.setHeader?.("Retry-After", String(ipLimit.retryAfterSeconds));
+      return res.status(429).json({
+        error: "Rate limit exceeded. Please pause briefly before sending more requests.",
+        retryAfterSeconds: ipLimit.retryAfterSeconds,
+      });
+    }
+
+    // 2. Authenticate caller via verified Firebase Bearer ID token
     const user = await verifyFirebaseBearerToken(req);
 
-    // 2. Enforce sliding-window rate limits per authenticated user & client IP
-    const ip = getClientIp(req);
+    // 3. Enforce sliding-window rate limit per authenticated user
     const userLimit = checkSlidingWindowLimit(`uid:${user.uid}`, USER_RATE_LIMIT_MAX, RATE_WINDOW_MS);
-    const ipLimit = checkSlidingWindowLimit(`ip:${ip}`, IP_RATE_LIMIT_MAX, RATE_WINDOW_MS);
-
-    if (!userLimit.allowed || !ipLimit.allowed) {
-      const retryAfter = Math.max(userLimit.retryAfterSeconds, ipLimit.retryAfterSeconds, 1);
+    if (!userLimit.allowed) {
+      const retryAfter = Math.max(userLimit.retryAfterSeconds, 1);
       res.setHeader?.("Retry-After", String(retryAfter));
       return res.status(429).json({
         error: "Rate limit exceeded. Please pause briefly before sending more AI requests.",
@@ -43,13 +51,13 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // 3. Enforce serialized body size guard
+    // 4. Enforce serialized body size guard
     const rawBody = req.body && typeof req.body === "object" ? req.body : {};
     if (Buffer.byteLength(JSON.stringify(rawBody), "utf8") > MAX_SERIALIZED_BODY_BYTES) {
-      return res.status(413).json({ error: "Request payload exceeds 16 MB limit" });
+      return res.status(413).json({ error: "Request payload exceeds 15 MB limit" });
     }
 
-    // 4. Validate request contract strictly with Zod
+    // 5. Validate request contract strictly with Zod
     const parsed = CompassRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
       return res.status(400).json({
@@ -58,20 +66,19 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // 5. Execute AI inference & verified server-side DB mutations
+    // 6. Execute AI inference & verified server-side DB mutations
     const result = await executeCompassAction(parsed.data, user);
     return res.status(result.status).json(result.body);
   } catch (error: any) {
     if (error instanceof AuthError) {
       return res.status(error.statusCode).json({ error: error.message });
     }
-    if (error instanceof GeminiUpstreamAuthError) {
+    if (error instanceof GeminiUpstreamAuthError || error instanceof GeminiMalformedOutputError) {
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error("[api/compass] Unhandled error:", error);
     return res.status(500).json({
       error: "Failed to process AI request",
-      details: error?.message || String(error),
     });
   }
 }

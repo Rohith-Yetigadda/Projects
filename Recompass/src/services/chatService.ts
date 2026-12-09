@@ -12,11 +12,12 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { clearCachedData } from "@/lib/dataCache";
+import { clearCachedData, clearCachedMatching } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import type { ActionStore, AgentAction, ChatMessage, ChatSession } from "@/types/chat";
 import type { MealPlan } from "@/types/menu";
 import type { DayLog, UserProfile } from "@/types/nutrition";
+import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { postCompassApi } from "./apiClient";
 import { getDemoState, isDemoUserId } from "./demoStore";
 import { getGroceryItems } from "./groceriesService";
@@ -45,9 +46,9 @@ export async function loadChatSessions(uid: string): Promise<ChatSession[]> {
   try {
     const oldSnap = await getDocs(query(sessionsRef, where("updatedAt", "<", thirtyDaysAgoTs)));
     if (!oldSnap.empty) {
-      const batch = writeBatch(db);
-      oldSnap.docs.forEach(d => batch.delete(d.ref));
-      await batch.commit();
+      for (const oldDoc of oldSnap.docs.slice(0, 15)) {
+        await deleteChatSessionById(uid, oldDoc.id);
+      }
     }
   } catch {
     // Non-fatal cleanup error
@@ -83,17 +84,22 @@ export async function createOrTouchChatSession(
   sessionId: string | null,
   title: string
 ): Promise<{ sessionId: string; isNew: boolean; session: ChatSession }> {
+  const safeTitle = String(title || "").trim().slice(0, 200) || "Compass Chat";
   if (isDemoUserId(uid)) {
     const state = getDemoState();
     if (!sessionId) {
       const id = "demo-session-" + Date.now();
-      const session: ChatSession = { id, title, updatedAt: new Date() };
+      const session: ChatSession = { id, title: safeTitle, updatedAt: new Date() };
       state.sessions = [session, ...state.sessions];
       state.messages[id] = [];
       return { sessionId: id, isNew: true, session };
     }
     const existing = state.sessions.find(s => s.id === sessionId);
-    const updated: ChatSession = { id: sessionId, title: existing?.title || title, updatedAt: new Date() };
+    const updated: ChatSession = {
+      id: sessionId,
+      title: existing?.title || safeTitle,
+      updatedAt: new Date(),
+    };
     state.sessions = [updated, ...state.sessions.filter(s => s.id !== sessionId)];
     return { sessionId, isNew: false, session: updated };
   }
@@ -101,16 +107,16 @@ export async function createOrTouchChatSession(
   if (!sessionId) {
     const sessionRef = doc(collection(db, "users", uid, "compass_sessions"));
     const id = sessionRef.id;
-    await setDoc(sessionRef, { title, updatedAt: serverTimestamp() });
-    return { sessionId: id, isNew: true, session: { id, title, updatedAt: new Date() } };
+    await setDoc(sessionRef, { title: safeTitle, updatedAt: serverTimestamp() });
+    return { sessionId: id, isNew: true, session: { id, title: safeTitle, updatedAt: new Date() } };
   }
 
   await setDoc(
     doc(db, "users", uid, "compass_sessions", sessionId),
-    { title, updatedAt: serverTimestamp() },
+    { title: safeTitle, updatedAt: serverTimestamp() },
     { merge: true }
   );
-  return { sessionId, isNew: false, session: { id: sessionId, title, updatedAt: new Date() } };
+  return { sessionId, isNew: false, session: { id: sessionId, title: safeTitle, updatedAt: new Date() } };
 }
 
 export async function appendChatMessage(
@@ -118,12 +124,21 @@ export async function appendChatMessage(
   sessionId: string,
   message: Pick<ChatMessage, "role" | "text" | "image" | "actions">
 ): Promise<void> {
+  const safeText = String(message.text || "").slice(0, 50_000);
+  const safeActions = Array.isArray(message.actions) ? message.actions.slice(0, 40) : undefined;
   if (isDemoUserId(uid)) {
     const state = getDemoState();
     const prev = state.messages[sessionId] || [];
     state.messages[sessionId] = [
       ...prev,
-      { id: "demo-msg-" + Date.now(), ...message, createdAt: new Date() },
+      {
+        id: "demo-msg-" + Date.now(),
+        role: message.role,
+        text: safeText,
+        image: message.image,
+        ...(safeActions !== undefined ? { actions: safeActions } : {}),
+        createdAt: new Date(),
+      },
     ];
     return;
   }
@@ -131,9 +146,9 @@ export async function appendChatMessage(
   const msgsRef = collection(db, "users", uid, "compass_sessions", sessionId, "messages");
   await addDoc(msgsRef, {
     role: message.role,
-    text: message.text,
+    text: safeText,
     image: message.image ?? null,
-    ...(message.actions !== undefined ? { actions: message.actions } : {}),
+    ...(safeActions !== undefined ? { actions: safeActions } : {}),
     createdAt: serverTimestamp(),
   });
 }
@@ -180,39 +195,50 @@ export async function buildCompassContextPrompt(
   ]);
 
   let menuStr = "No menu uploaded.";
+  let weekMenuSummary = "";
   const fullWeeklyMenu: MealPlan[] = latestMenu?.extractedData || [];
   if (fullWeeklyMenu.length > 0) {
     const todayMenu =
-      fullWeeklyMenu.find(d => d.day?.trim().toLowerCase() === dayName.toLowerCase()) ||
-      fullWeeklyMenu[0];
-    if (todayMenu) menuStr = JSON.stringify(todayMenu);
+      fullWeeklyMenu.find(d => d.day?.trim().toLowerCase() === dayName.toLowerCase()) || null;
+    menuStr = todayMenu
+      ? JSON.stringify(todayMenu)
+      : `No entry listed for ${dayName}. Available days: ${fullWeeklyMenu.map(d => d.day).join(", ")}.`;
+    weekMenuSummary = fullWeeklyMenu
+      .slice(0, 7)
+      .map(d => `${d.day}: B[${(d.breakfast || []).slice(0, 6).join(", ")}] L[${(d.lunch || []).slice(0, 6).join(", ")}] D[${(d.dinner || []).slice(0, 6).join(", ")}]`)
+      .join("\n")
+      .slice(0, 2600);
   }
 
   const pantryStr =
     pantryItems.length > 0
       ? pantryItems
-          .slice(0, 60)
+          .slice(0, 40)
           .map(p => `${p.name}: ${p.quantity} ${p.unit} (${p.category})`)
           .join(", ")
+          .slice(0, 2200)
       : "No items currently logged in pantry.";
 
   const grocStr =
     grocItems.length > 0
       ? grocItems
-          .slice(0, 60)
+          .slice(0, 40)
           .map(g => `${g.name} (${g.category})${g.purchased ? " [Purchased]" : ""}`)
           .join(", ")
+          .slice(0, 1400)
       : "No grocery items currently on list.";
 
   const staplesStr =
     staplesList.length > 0
       ? staplesList
-          .slice(0, 30)
+          .slice(0, 25)
           .map(s => `${s.name} (${s.mealType}): ${s.calories} kcal, P:${s.protein}g, C:${s.carbs}g, F:${s.fats}g`)
           .join("; ")
+          .slice(0, 1800)
       : "No custom staples saved.";
 
-  const pData = `Goal: ${userProfile?.goal || "maintain"}\nDiet: ${userProfile?.diet || "eggetarian"}\nWeight: ${userProfile?.weight || 70}kg\nTargets: ${JSON.stringify(userProfile?.targetOverrides || "Auto Calculated")}`;
+  const computedTargets = calculateMacroTargets(userProfile);
+  const pData = `Goal: ${userProfile?.goal || "maintain"}\nDiet: ${userProfile?.diet || "eggetarian"}\nWeight: ${userProfile?.weight || 70}kg\nActive Targets: ${JSON.stringify(computedTargets)} (override enabled: ${Boolean(userProfile?.targetOverrides?.enabled)})`;
 
   const hasMeals =
     (logData as DayLog).breakfast.length > 0 ||
@@ -227,10 +253,10 @@ Lunch: ${formatMealItems(logData.lunch)}
 Dinner: ${formatMealItems(logData.dinner)}
 Snacks: ${formatMealItems(logData.snacks)}
 Totals Today: ${JSON.stringify(logData.totals || { calories: 0, protein: 0, carbs: 0, fats: 0 })}
-`
+`.slice(0, 2800)
     : "Nothing logged yet today.";
 
-  const rawPromptPrefix = `You are Compass, the omniscient and authoritative full-stack AI agent for Recompass. You have full system-level CRUD access across EVERY store in this app:
+  const rawPrompt = `You are Compass, the omniscient and authoritative full-stack AI agent for Recompass. You have full system-level CRUD access across EVERY store in this app:
 1. DAILY LOGS: What they ate today or on past dates.
 2. STAPLES: Reusable custom meals & recipes saved forever.
 3. MESS MENU: The weekly mess dining schedule.
@@ -238,26 +264,8 @@ Totals Today: ${JSON.stringify(logData.totals || { calories: 0, protein: 0, carb
 5. GROCERIES: Active shopping list.
 6. PROFILE & TARGETS: Goals, bodyweight, and macro overrides.
 
-PROFILE:
-${pData}
-
-TODAY'S LOGGED FOOD (${todayStr}):
-${lData}
-
-TODAY'S MESS MENU (${dayName}):
-${menuStr}
-
-SAVED USER STAPLES:
-${staplesStr}
-
-PANTRY INVENTORY:
-${pantryStr}
-
-GROCERY LIST:
-${grocStr}
-
 AGENTIC CAPABILITIES (CRITICAL):
-You have absolute authority to mutate any data in the app. Whenever the user asks you to log, edit, delete, restock, transfer, save, or adjust anything, you MUST output a JSON command block at the end of your response. Never output raw emoji tags; the UI transforms your commands into hardware-accelerated action badges.
+Whenever the user asks to log, edit, delete, restock, transfer, save, or adjust data, output a \`\`\`command JSON block at the end.
 
 Format:
 \`\`\`command
@@ -268,47 +276,59 @@ Format:
 \`\`\`
 
 SUPPORTED ACTIONS:
-- "LOG_MEAL": Log item to today (data: { mealType: "breakfast"|"lunch"|"dinner"|"snacks", foodName: string, quantity: string, calories: number, protein: number, carbs: number, fats: number })
-- "UPDATE_MEAL": Modify item in today's log (data: { mealType: string, foodName: string to find, updatedName?: string, quantity?: string, calories: number, protein: number, carbs: number, fats: number })
-- "REMOVE_MEAL": Delete item from today (data: { mealType: string, foodName: string })
-- "CLEAR_TODAY_LOGS": Wipe all meals for today (data: {})
-- "LOG_DATE_MEAL": Log food to a specific past/future date (data: { date: "YYYY-MM-DD", mealType: string, foodName: string, quantity: string, calories: number, protein: number, carbs: number, fats: number })
-- "REMOVE_DATE_MEAL": Remove food from a date (data: { date: "YYYY-MM-DD", mealType: string, foodName: string })
-- "CLEAR_DATE_LOGS": Wipe food logs for a date (data: { date: "YYYY-MM-DD" })
-- "ADD_STAPLE": Save reusable recurring meal/shake (data: { name: string, recipe: string, portionSize?: string, mealType?: "breakfast"|"lunch"|"dinner"|"snacks"|"any", calories: number, protein: number, carbs: number, fats: number })
-- "REMOVE_STAPLE": Delete a staple recipe (data: { name: string })
-- "LOG_STAPLE": 1-tap log an existing staple to today (data: { stapleName: string, mealType: string })
-- "ADD_PANTRY": Restock kitchen (data: { name: string, quantity: number, unit?: string, category?: "Protein"|"Dairy"|"Produce"|"Snacks"|"Supplements"|"Grains"|"Spices"|"Oils"|"Spreads"|"Other" })
-- "CONSUME_PANTRY": Deduct kitchen stock (data: { name: string, quantity: number })
-- "UPDATE_PANTRY": Edit stock or category (data: { name: string, quantity: number, unit?: string, category?: string })
-- "REMOVE_PANTRY": Delete pantry item (data: { name: string })
-- "CLEAR_PANTRY": Empty pantry (data: {})
-- "RESTOCK_LOW_TO_GROCERIES": Auto-transfer low pantry items to groceries (data: {})
-- "ADD_GROCERIES": Add items to shopping list (data: { items: Array<{ name: string, category: "Protein"|"Dairy"|"Produce"|"Snacks"|"Supplements"|"Grains"|"Spices"|"Oils"|"Spreads"|"Other" }> | string[] })
-- "REMOVE_GROCERIES": Remove items from list (data: { items: string[] })
-- "CHECK_GROCERIES": Mark items bought (data: { items: string[] })
-- "UNCHECK_GROCERIES": Unmark items (data: { items: string[] })
-- "CLEAR_GROCERIES": Empty grocery list (data: {})
-- "TRANSFER_GROCERIES_TO_PANTRY": Move bought grocery items into pantry inventory (data: {})
-- "UPDATE_MENU_ITEM": Update mess menu items (data: { day: string, mealType: "breakfast"|"lunch"|"dinner", dishes: string[] })
-- "ADD_MENU_ITEM": Add dish to mess menu (data: { day: string, mealType: "breakfast"|"lunch"|"dinner", dish: string })
-- "REMOVE_MENU_ITEM": Remove dish from mess menu (data: { day: string, mealType: "breakfast"|"lunch"|"dinner", dish: string })
-- "UPDATE_GOAL": Set fitness goal (data: { goal: "fat_loss" | "muscle_gain" | "recomp" | "maintain" })
-- "UPDATE_WEIGHT": Log bodyweight (data: { weight: number })
-- "UPDATE_TARGETS": Override daily calorie/macro goals (data: { calories: number, protein: number, carbs: number, fats: number })
-- "RESET_TARGETS": Reset overrides back to automatic calculation (data: {})
-- "UPDATE_PROFILE": Update vitals (data: { age?: number, height?: number, name?: string, gender?: string, activity?: string, diet?: string })
+- "LOG_MEAL": { mealType: "breakfast"|"lunch"|"dinner"|"snacks", foodName, quantity, calories, protein, carbs, fats }
+- "UPDATE_MEAL": { mealType, foodName, updatedName?, quantity?, calories, protein, carbs, fats }
+- "REMOVE_MEAL": { mealType, foodName }
+- "CLEAR_TODAY_LOGS": {}
+- "LOG_DATE_MEAL": { date: "YYYY-MM-DD", mealType, foodName, quantity, calories, protein, carbs, fats }
+- "REMOVE_DATE_MEAL": { date: "YYYY-MM-DD", mealType, foodName }
+- "CLEAR_DATE_LOGS": { date: "YYYY-MM-DD" }
+- "ADD_STAPLE": { name, recipe, portionSize?, mealType?: "breakfast"|"lunch"|"dinner"|"snacks"|"any", calories, protein, carbs, fats }
+- "REMOVE_STAPLE": { name }
+- "LOG_STAPLE": { stapleName, mealType }
+- "ADD_PANTRY": { name, quantity, unit?, category? }
+- "CONSUME_PANTRY": { name, quantity }
+- "UPDATE_PANTRY": { name, quantity, unit?, category? }
+- "REMOVE_PANTRY": { name }
+- "CLEAR_PANTRY": {}
+- "RESTOCK_LOW_TO_GROCERIES": {}
+- "ADD_GROCERIES": { items: Array<{ name, category }> | string[] }
+- "REMOVE_GROCERIES": { items: string[] }
+- "CHECK_GROCERIES" / "UNCHECK_GROCERIES": { items: string[] }
+- "CLEAR_GROCERIES": {}
+- "TRANSFER_GROCERIES_TO_PANTRY": {}
+- "UPDATE_MENU_ITEM": { day, mealType: "breakfast"|"lunch"|"dinner", dishes: string[] }
+- "ADD_MENU_ITEM" / "REMOVE_MENU_ITEM": { day, mealType: "breakfast"|"lunch"|"dinner", dish }
+- "UPDATE_GOAL": { goal: "fat_loss"|"muscle_gain"|"recomp"|"maintain" }
+- "UPDATE_WEIGHT": { weight: number }
+- "UPDATE_TARGETS": { calories, protein, carbs, fats }
+- "RESET_TARGETS": {}
+- "UPDATE_PROFILE": { age?, height?, name?, gender?, activity?, diet? }
 
 Instructions:
-1. Always calculate accurate macros using your nutritional intelligence. Never use fake placeholders.
-2. If the user tells you about food they ate, ALWAYS calculate macros and emit LOG_MEAL or UPDATE_MEAL.
-3. If the user mentions groceries, pantry, staples, or profile changes, emit the corresponding command.
-4. If an image is attached, inspect it:
-   - If it contains a food plate, meal, snack, or drink: compare the visible items against TODAY'S MESS MENU above, clearly distinguish items matching the mess menu (using exact mess menu names) from off-menu/external items, estimate portion macros accurately, and log them if requested.
-   - If it contains NO food/drink (selfie, room, objects, pets, documents): politely explain that no food was detected and ask for a picture of their meal.`;
+1. Calculate accurate macros (no placeholder values) and use mess portions (ladle, paddle, cup/mug, piece, serving — never "bowl" or "katori").
+2. Emit LOG_MEAL / UPDATE_MEAL whenever the user describes eaten food.
+3. For meal plate photos: match items against TODAY'S MESS MENU where applicable, otherwise identify actual dish; if no food is visible, politely state so.
 
-  const promptText = rawPromptPrefix.length > 18500 ? rawPromptPrefix.slice(0, 18500) : rawPromptPrefix;
-  return promptText;
+PROFILE:
+${pData}
+
+TODAY'S LOGGED FOOD (${todayStr}):
+${lData}
+
+TODAY'S MESS MENU (${dayName}):
+${menuStr}${weekMenuSummary ? `\n\nWEEKLY MESS SUMMARY:\n${weekMenuSummary}` : ""}
+
+SAVED USER STAPLES:
+${staplesStr}
+
+PANTRY INVENTORY:
+${pantryStr}
+
+GROCERY LIST:
+${grocStr}`;
+
+  return rawPrompt.length > 18500 ? rawPrompt.slice(0, 18500) : rawPrompt;
 }
 
 export async function sendCompassChat(params: {
@@ -329,8 +349,8 @@ export async function sendCompassChat(params: {
     if (store === "pantry") clearCachedData("pantry_items");
     if (store === "groceries") clearCachedData("grocery_items");
     if (store === "staples") clearCachedData("user_staples");
-    if (store === "nutrition") clearCachedData("progress_7_days_v2");
-    if (store === "profile") clearCachedData("weight_history_v1");
+    if (store === "nutrition") clearCachedMatching("progress_w_");
+    if (store === "profile") clearCachedMatching("weight_history_");
     if (store === "menu") {
       clearCachedData("saved_mess_menu");
       clearCachedData("weekly_menu_all");

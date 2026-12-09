@@ -1,6 +1,7 @@
 import { BookOpen, Bookmark, Check, Clock, Lightbulb, X } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import type { PantryImpactItem } from "@/lib/pantryDeduction";
+import type { MealType } from "@/types/nutrition";
 import type { Recipe } from "@/types/pantry";
 
 interface RecipeModalProps {
@@ -9,6 +10,10 @@ interface RecipeModalProps {
   saved: boolean;
   isLogging: boolean;
   loggedMessage?: string;
+  logDateChoice: "today" | "yesterday";
+  logSlotChoice: "auto" | MealType;
+  onChangeLogDate: (choice: "today" | "yesterday") => void;
+  onChangeLogSlot: (slot: "auto" | MealType) => void;
   onClose: () => void;
   onToggleSave: (recipe: Recipe) => void;
   onLogMeal: (recipe: Recipe) => void;
@@ -20,6 +25,10 @@ export function RecipeModal({
   saved,
   isLogging,
   loggedMessage,
+  logDateChoice,
+  logSlotChoice,
+  onChangeLogDate,
+  onChangeLogSlot,
   onClose,
   onToggleSave,
   onLogMeal,
@@ -28,16 +37,22 @@ export function RecipeModal({
 
   if (!recipe) return null;
 
+  const slotLabel =
+    logSlotChoice === "auto"
+      ? "Auto Meal"
+      : `${logSlotChoice.charAt(0).toUpperCase()}${logSlotChoice.slice(1)}`;
+  const targetLabel = `${logDateChoice === "yesterday" ? "Yesterday" : "Today"} · ${slotLabel}`;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Cooking instructions for ${recipe.title}`}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] sm:pb-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-xl max-h-[78vh] sm:max-h-[85vh] rounded-3xl bg-[#121418] border border-white/[0.1] shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+        className="relative w-full max-w-xl max-h-[85dvh] rounded-3xl bg-[#121418] border border-white/[0.1] shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
         <div className="p-4 sm:p-6 border-b border-white/[0.08] flex items-start justify-between gap-3 bg-white/[0.02]">
@@ -71,7 +86,7 @@ export function RecipeModal({
             type="button"
             onClick={onClose}
             aria-label="Close recipe steps"
-            className="w-8 h-8 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors shrink-0"
+            className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -137,44 +152,78 @@ export function RecipeModal({
           )}
         </div>
 
-        <div className="p-4 sm:p-5 border-t border-white/[0.08] flex items-center justify-between gap-3 bg-[#0e1014] shrink-0">
-          <button
-            type="button"
-            onClick={() => onToggleSave(recipe)}
-            aria-label={saved ? "Unsave recipe" : "Save recipe"}
-            className={`h-11 px-4 rounded-xl border text-xs font-bold flex items-center gap-2 transition-all shrink-0 ${
-              saved
-                ? "bg-orange-500/20 border-orange-500/40 text-orange-400"
-                : "bg-white/[0.04] border-white/[0.08] text-white/70 hover:text-white"
-            }`}
-          >
-            <Bookmark className={`w-4 h-4 ${saved ? "fill-orange-400" : ""}`} />
-            <span className="hidden sm:inline">Save</span>
-          </button>
+        <div className="p-4 sm:p-5 border-t border-white/[0.08] space-y-3 bg-[#0e1014] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5">
+              {(["today", "yesterday"] as const).map(dKey => (
+                <button
+                  key={dKey}
+                  type="button"
+                  onClick={() => onChangeLogDate(dKey)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold capitalize transition-all ${
+                    logDateChoice === dKey ? "bg-white text-black" : "text-white/50 hover:text-white"
+                  }`}
+                >
+                  {dKey}
+                </button>
+              ))}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => onLogMeal(recipe)}
-            disabled={isLogging}
-            className="flex-1 h-11 rounded-xl bg-white text-black font-extrabold text-xs uppercase tracking-wider hover:bg-white/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-lg disabled:opacity-40"
-          >
-            {isLogging ? (
-              <>
-                <div className="w-4 h-4 rounded-full border-2 border-black/30 border-t-black animate-spin" />
-                <span>Logging Meal...</span>
-              </>
-            ) : loggedMessage ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-600 stroke-[3]" />
-                <span className="truncate">{loggedMessage}</span>
-              </>
-            ) : (
-              <>
-                <BookOpen className="w-4 h-4" />
-                <span>Log to Today&apos;s Meals</span>
-              </>
-            )}
-          </button>
+            <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5 overflow-x-auto no-scrollbar">
+              {(["auto", "breakfast", "lunch", "snacks", "dinner"] as const).map(slot => (
+                <button
+                  key={slot}
+                  type="button"
+                  onClick={() => onChangeLogSlot(slot)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold capitalize transition-all whitespace-nowrap ${
+                    logSlotChoice === slot ? "bg-white text-black" : "text-white/50 hover:text-white"
+                  }`}
+                >
+                  {slot === "breakfast" ? "B'fast" : slot}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => onToggleSave(recipe)}
+              aria-label={saved ? "Unsave recipe" : "Save recipe"}
+              className={`h-11 px-4 rounded-xl border text-xs font-bold flex items-center gap-2 transition-all shrink-0 ${
+                saved
+                  ? "bg-orange-500/20 border-orange-500/40 text-orange-400"
+                  : "bg-white/[0.04] border-white/[0.08] text-white/70 hover:text-white"
+              }`}
+            >
+              <Bookmark className={`w-4 h-4 ${saved ? "fill-orange-400" : ""}`} />
+              <span className="hidden sm:inline">Save</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onLogMeal(recipe)}
+              disabled={isLogging}
+              className="flex-1 h-11 rounded-xl bg-white text-black font-extrabold text-xs uppercase tracking-wider hover:bg-white/90 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-lg disabled:opacity-40"
+            >
+              {isLogging ? (
+                <>
+                  <div className="w-4 h-4 rounded-full border-2 border-black/30 border-t-black animate-spin" />
+                  <span>Logging Meal...</span>
+                </>
+              ) : loggedMessage ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-600 stroke-[3]" />
+                  <span className="truncate">{loggedMessage}</span>
+                </>
+              ) : (
+                <>
+                  <BookOpen className="w-4 h-4" />
+                  <span>Log to {targetLabel}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>

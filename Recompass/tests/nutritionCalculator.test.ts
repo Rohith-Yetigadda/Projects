@@ -105,4 +105,41 @@ describe("calculateMacroTargets", () => {
     expect(res.carbs).toBe(260);
     expect(res.fats).toBe(75);
   });
+
+  it("handles case-insensitive vitals, explicit 0 overrides, and minimum calorie safety floor", () => {
+    const femaleUpper = calculateMacroTargets({
+      weight: 55,
+      height: 162,
+      age: 22,
+      gender: "FEMALE",
+      activity: "VERY_ACTIVE",
+      goal: "MAINTAIN",
+    });
+    // BMR = 550 + 1012.5 - 110 - 161 = 1291.5; TDEE = 1291.5 * 1.725 = 2227.8
+    expect(femaleUpper.calories).toBe(2228);
+
+    const zeroOverride = calculateMacroTargets({
+      targetOverrides: {
+        enabled: true,
+        calories: 0,
+        protein: 0,
+        carbs: 0,
+        fats: 0,
+      },
+    });
+    expect(zeroOverride.calories).toBe(800);
+    expect(zeroOverride.protein).toBe(30);
+    expect(zeroOverride.carbs).toBe(20);
+    expect(zeroOverride.fats).toBe(15);
+
+    const lightweight = calculateMacroTargets({
+      weight: 35,
+      height: 120,
+      age: 90,
+      gender: "female",
+      activity: "sedentary",
+      goal: "maintain",
+    });
+    expect(lightweight.calories).toBeGreaterThanOrEqual(800);
+  });
 });

@@ -16,7 +16,7 @@ export function isValidDateStr(value: string | null | undefined): value is strin
 export function parseLocalDateStr(dateStr: string): Date {
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     const d = new Date(dateStr + "T12:00:00");
-    if (!Number.isNaN(d.getTime())) return d;
+    if (!Number.isNaN(d.getTime()) && getLocalDateStr(d) === dateStr) return d;
   }
   return new Date();
 }
@@ -32,6 +32,13 @@ export function formatRelativeDateLabel(dateStr: string, todayStr: string = getL
   if (dateStr === shiftLocalDateStr(todayStr, -1)) return "Yesterday";
   const d = parseLocalDateStr(dateStr);
   return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+
+export function resolveMealSlotForHour(decimalHour: number): MealSlot {
+  if (decimalHour < 11) return "breakfast";
+  if (decimalHour < 16.5) return "lunch";
+  if (decimalHour < 18) return "snacks";
+  return "dinner";
 }
 
 export function getCurrentUpcomingMeal(now: Date = new Date()): MealSlot {
@@ -57,10 +64,11 @@ export function getTodayDayName(d: Date = new Date()): string {
 }
 
 export function getRecentDateStrings(count = 7): string[] {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.min(366, Math.floor(count))) : 7;
+  const baseDate = new Date();
   const out: string[] = [];
-  for (let i = count - 1; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
+  for (let i = safeCount - 1; i >= 0; i--) {
+    const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() - i, 12);
     out.push(getLocalDateStr(d));
   }
   return out;

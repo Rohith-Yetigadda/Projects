@@ -20,6 +20,7 @@ import {
   RECIPES_SCHEMA,
 } from "./schemas.js";
 import {
+  CHAT_PORTION_RULE,
   EXTRACT_MENU_PROMPT,
   buildAnalyzePlatePrompt,
   buildBatchClassifyPortionsPrompt,
@@ -32,6 +33,16 @@ import {
 } from "./prompts/compassPrompts.js";
 import type { ValidatedCompassRequest } from "../../src/shared/schemas.js";
 
+function normalizeBase64Data(raw: string): string {
+  const trimmed = String(raw || "").trim();
+  const idx = trimmed.indexOf("base64,");
+  return idx !== -1 ? trimmed.slice(idx + 7).trim() : trimmed;
+}
+
+function safeAssignLookup(map: Record<string, any>, key: string, val: any) {
+  if (!key || key === "__proto__" || key === "constructor" || key === "prototype") return;
+  Object.defineProperty(map, key, { value: val, enumerable: true, configurable: true, writable: true });
+}
 export interface HandlerHttpResult {
   status: number;
   body: Record<string, any> | any[];
@@ -61,7 +72,10 @@ export async function executeCompassAction(
       expectJson = false;
       tier = "reasoning";
       maxOutputTokens = 4096;
-      systemInstruction = payload.context ? String(payload.context) : undefined;
+      const clientContext = payload.context ? String(payload.context).trim() : "";
+      systemInstruction = clientContext
+        ? `${clientContext}\n\n${CHAT_PORTION_RULE}`
+        : CHAT_PORTION_RULE;
 
       const history = payload.history.slice(-24);
       const currentContent: Interactions.Content[] = [
@@ -69,10 +83,11 @@ export async function executeCompassAction(
       ];
 
       for (const img of payload.images) {
-        if (img.base64) {
+        const cleanB64 = normalizeBase64Data(img.base64);
+        if (cleanB64) {
           currentContent.push({
             type: "image",
-            data: img.base64,
+            data: cleanB64,
             mime_type: img.mimeType || "image/jpeg",
             resolution: "medium",
           });
@@ -100,10 +115,12 @@ export async function executeCompassAction(
 
       const mediaContent: Interactions.Content[] = [{ type: "text", text: EXTRACT_MENU_PROMPT }];
       for (const f of payload.files) {
-        if (f.mimeType === "application/pdf") {
+        const cleanB64 = normalizeBase64Data(f.base64);
+        const mime = (f.mimeType || "image/jpeg").toLowerCase();
+        if (mime.includes("application/pdf")) {
           mediaContent.push({
             type: "document",
-            data: f.base64,
+            data: cleanB64,
             mime_type: "application/pdf",
             processing: {
               type: "static",
@@ -116,7 +133,7 @@ export async function executeCompassAction(
         } else {
           mediaContent.push({
             type: "image",
-            data: f.base64,
+            data: cleanB64,
             mime_type: f.mimeType || "image/jpeg",
             resolution: "high",
           });
@@ -128,7 +145,7 @@ export async function executeCompassAction(
 
     case "estimate_macros": {
       tier = "fast";
-      maxOutputTokens = 512;
+      maxOutputTokens = 768;
       schema = MACRO_ESTIMATE_SCHEMA;
       input = [{ type: "text", text: buildEstimateMacrosPrompt(payload.foodName) }];
       break;
@@ -221,7 +238,7 @@ export async function executeCompassAction(
         },
         {
           type: "image",
-          data: payload.image,
+          data: normalizeBase64Data(payload.image),
           mime_type: payload.mimeType || "image/jpeg",
           resolution: "medium",
         },
@@ -231,7 +248,7 @@ export async function executeCompassAction(
 
     case "parse_and_classify_food": {
       tier = "fast";
-      maxOutputTokens = 256;
+      maxOutputTokens = 512;
       schema = PARSE_FOOD_SCHEMA;
       input = [
         {
@@ -248,7 +265,7 @@ export async function executeCompassAction(
 
     case "batch_classify_grocery_pantry": {
       tier = "fast";
-      maxOutputTokens = 2048;
+      maxOutputTokens = 4096;
       schema = BATCH_PANTRY_CLASSIFY_SCHEMA;
       input = [{ type: "text", text: buildBatchGroceryPantryPrompt(payload.items) }];
       break;
@@ -308,7 +325,7 @@ export async function executeCompassAction(
         : payload.foodName
         ? [payload.foodName]
         : [];
-    const map: Record<string, any> = {};
+    const map: Record<string, any> = Object.create(null);
     const itemsArr: any[] = Array.isArray(responseData?.items) ? responseData.items : [];
     for (const item of itemsArr) {
       if (item?.cleanName) {
@@ -318,32 +335,32 @@ export async function executeCompassAction(
           presets: item.presets,
           estimatedMacros: item.estimatedMacros,
         };
-        map[item.cleanName] = normalizedProfile;
+        safeAssignLookup(map, String(item.cleanName), normalizedProfile);
         const matchedOrig = requestedFoods.find(
           f => f.toLowerCase().trim() === String(item.cleanName).toLowerCase().trim()
         );
         if (matchedOrig) {
-          map[matchedOrig] = normalizedProfile;
+          safeAssignLookup(map, matchedOrig, normalizedProfile);
         }
       }
     }
-    return { status: 200, body: map };
+    return { status: 200, body: { ...map } };
   }
 
   if (action === "batch_classify_grocery_pantry") {
-    const map: Record<string, any> = {};
+    const map: Record<string, any> = Object.create(null);
     const entriesArr: any[] = Array.isArray(responseData?.entries) ? responseData.entries : [];
     for (const entry of entriesArr) {
       if (entry?.input) {
-        map[entry.input] = {
+        safeAssignLookup(map, String(entry.input), {
           name: entry.name,
           category: entry.category,
           quantity: entry.quantity,
           unit: entry.unit,
-        };
+        });
       }
     }
-    return { status: 200, body: map };
+    return { status: 200, body: { ...map } };
   }
 
   if (action === "estimate_macros" && responseData?.macronutrients && typeof responseData.macronutrients === "object") {

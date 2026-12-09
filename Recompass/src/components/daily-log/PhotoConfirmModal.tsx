@@ -25,6 +25,7 @@ export function PhotoConfirmModal({
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editVals, setEditVals] = useState({ name: "", quantity: "" });
   const [isEstimating, setIsEstimating] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const toggle = (i: number) => {
     if (editingIdx !== null) return;
@@ -65,8 +66,12 @@ export function PhotoConfirmModal({
       };
       setLocalItems(newItems);
       setEditingIdx(null);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setEditError(
+        err?.message === "INVALID_FOOD"
+          ? "Could not recognize that dish. Try another name."
+          : "AI estimation failed. Please retry."
+      );
     } finally {
       setIsEstimating(false);
     }
@@ -103,6 +108,12 @@ export function PhotoConfirmModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {editError && (
+          <p className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300 flex-shrink-0">
+            {editError}
+          </p>
+        )}
 
         <div className="space-y-2.5 overflow-y-auto flex-1 pr-1">
           {localItems.map((item, i) => (

@@ -1,6 +1,6 @@
 import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
-import { useNavigate, Navigate, Link } from "react-router-dom";
+import { useNavigate, Navigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { updateUserProfile } from "@/services/profileService";
 import { 
@@ -13,8 +13,7 @@ import {
   Check, 
   Loader2,
   Sparkles,
-  Utensils,
-  Wallet
+  Utensils
 } from "lucide-react";
 
 export default function Onboarding() {
@@ -34,7 +33,6 @@ export default function Onboarding() {
     bodyFat: "",
     diet: "eggetarian",
     cookingSkill: "basic",
-    budget: "3000",
   });
 
   const updateData = (key: string, value: string) => {
@@ -70,7 +68,7 @@ export default function Onboarding() {
       }
     }
     setError("");
-    setStep((s) => Math.min(s + 1, 4));
+    setStep((s) => Math.min(s + 1, 3));
   };
 
   const prevStep = () => {
@@ -79,17 +77,18 @@ export default function Onboarding() {
   };
 
   const completeOnboarding = async () => {
-    if (!currentUser) return;
+    if (!currentUser || loading) return;
     setLoading(true);
     try {
       const parsedBf = data.bodyFat && data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
+      const ageRounded = Math.round(Number(data.age));
       await updateUserProfile(currentUser.uid, {
         ...data,
-        name: currentUser.displayName || "Student",
+        name: userProfile?.name || currentUser.displayName || "Student",
         email: currentUser.email || "",
         weight: parseFloat(data.weight) || 70,
         height: parseFloat(data.height) || 175,
-        age: parseInt(data.age, 10) || 20,
+        age: Number.isFinite(ageRounded) ? ageRounded : 20,
         gender: data.gender || "male",
         activity: data.activity || "moderate",
         bodyFat: parsedBf !== null && !isNaN(parsedBf) ? parsedBf : null,
@@ -163,15 +162,8 @@ export default function Onboarding() {
     { id: "full", label: "Full Kitchen Access", desc: "Complete cooking equipment" },
   ];
 
-  const budgetOptions = [
-    { id: "1500", label: "₹1,500 / month", desc: "Lean essentials (eggs, bananas, bread, milk)" },
-    { id: "3000", label: "₹3,000 / month", desc: "Whole-food protein pantry (eggs, milk, curd, oats, peanut butter, sattu)" },
-    { id: "5000", label: "₹5,000 / month", desc: "Whey protein & essentials (1kg whey protein, eggs, oats, peanut butter)" },
-    { id: "8000", label: "₹8,000+ / month", desc: "Athlete & fitness stack (premium whey isolate, creatine, nuts, supplements)" },
-  ];
-
   return (
-    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-hidden font-sans selection:bg-emerald-500/30 selection:text-emerald-300">
+    <div className="min-h-screen bg-[#0a0b0e] text-white flex flex-col justify-center items-center p-4 relative overflow-x-clip font-sans selection:bg-emerald-500/30 selection:text-emerald-300">
       
       {/* Ambient background glows */}
       <div className="fixed top-1/4 -right-40 w-96 h-96 bg-emerald-500/[0.04] rounded-full blur-[140px] pointer-events-none" />
@@ -181,19 +173,19 @@ export default function Onboarding() {
         
         {/* Top Branding & Progress */}
         <div className="flex items-center justify-between mb-6 px-1">
-          <Link to="/" className="flex items-center gap-2 group">
+          <div className="flex items-center gap-2">
             <CabochonLogo size={32} />
             <span className="font-extrabold text-sm tracking-tight text-white font-sans">Recompass</span>
-          </Link>
+          </div>
 
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-bold text-white/50 tracking-wider uppercase">
-              Step {step} of 4
+              Step {step} of 3
             </span>
             <div className="w-20 h-1.5 bg-white/[0.08] rounded-full overflow-hidden">
               <div 
-                className="h-full bg-emerald-400 rounded-full transition-all duration-300 ease-out" 
-                style={{ width: `${(step / 4) * 100}%` }} 
+                className="h-full bg-emerald-400 rounded-full transition-all duration-300 ease-out"
+                style={{ width: `${(step / 3) * 100}%` }}
               />
             </div>
           </div>
@@ -463,44 +455,6 @@ export default function Onboarding() {
             </div>
           )}
 
-          {/* STEP 4: BUDGET & FINALIZATION */}
-          {step === 4 && (
-            <div className="space-y-4 animate-in fade-in duration-300">
-              <div>
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[10px] font-bold tracking-widest uppercase text-emerald-400 mb-2">
-                  <Wallet className="w-3 h-3 text-emerald-400" />
-                  <span>Monthly Grocery Budget</span>
-                </div>
-                <h2 className="text-2xl font-extrabold text-white tracking-tight">Monthly grocery & food budget</h2>
-                <p className="text-xs text-white/50 mt-1">Helps Compass assist with dorm pantry restocking and smart grocery planning.</p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 pt-2">
-                {budgetOptions.map((b) => {
-                  const isSelected = data.budget === b.id;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => updateData("budget", b.id)}
-                      className={`w-full p-3.5 rounded-xl border text-left transition-all flex items-center justify-between ${
-                        isSelected
-                          ? "bg-emerald-500/[0.06] border-emerald-500/50 ring-1 ring-emerald-500/30 text-white"
-                          : "bg-[#0c0e12] border-white/[0.06] hover:border-white/[0.12] text-white/70"
-                      }`}
-                    >
-                      <div>
-                        <p className="text-xs font-bold text-white tracking-tight">{b.label}</p>
-                        <p className="text-[11px] text-white/50 mt-0.5">{b.desc}</p>
-                      </div>
-                      {isSelected && <Check className="w-4 h-4 text-emerald-400 stroke-[2.5]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Action Navigation Footer */}
           <div className="flex items-center justify-between pt-4 border-t border-white/[0.06] gap-3">
             {step > 1 ? (
@@ -516,7 +470,7 @@ export default function Onboarding() {
               <div />
             )}
 
-            {step < 4 ? (
+            {step < 3 ? (
               <button
                 type="button"
                 onClick={nextStep}

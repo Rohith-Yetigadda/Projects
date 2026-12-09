@@ -2,9 +2,59 @@ import { z } from "zod";
 
 export const MealTypeSchema = z.enum(["breakfast", "lunch", "dinner", "snacks"]);
 export const StapleMealSlotSchema = z.enum(["breakfast", "lunch", "dinner", "snacks", "any"]);
-export const DateStrSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
 
-const SafeText = (max = 300) => z.string().trim().min(1).max(max);
+function isValidCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+export const DateStrSchema = z
+  .string()
+  .refine(isValidCalendarDate, "Expected valid YYYY-MM-DD calendar date");
+
+const SafeText = (max = 300) =>
+  z
+    .string()
+    .max(max * 2 + 32)
+    .trim()
+    .min(1)
+    .pipe(z.string().max(max));
+
+const Base64Payload = (maxLen: number) =>
+  z
+    .string()
+    .max(maxLen)
+    .transform(v => {
+      const t = v.trim();
+      const idx = t.indexOf("base64,");
+      return idx !== -1 ? t.slice(idx + 7).trim() : t;
+    })
+    .refine(v => v.length > 0 && /^[A-Za-z0-9+/=\r\n]+$/.test(v), {
+      message: "Invalid base64 payload",
+    });
+
+const SafeImageMime = z
+  .string()
+  .trim()
+  .min(3)
+  .max(60)
+  .refine(
+    m => /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(m),
+    "Unsupported image MIME type"
+  );
+
+const SafeMenuMime = z
+  .string()
+  .trim()
+  .min(3)
+  .max(100)
+  .refine(
+    m => /^(?:image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i.test(m.split(";")[0].trim()),
+    "Unsupported menu file MIME type"
+  );
 
 export const CompassActionSchema = z.enum([
   "chat",
@@ -22,8 +72,8 @@ export const CompassActionSchema = z.enum([
 export type CompassActionName = z.infer<typeof CompassActionSchema>;
 
 const ChatImageSchema = z.object({
-  base64: z.string().min(1).max(8_000_000),
-  mimeType: z.string().min(3).max(60).optional(),
+  base64: Base64Payload(8_000_000),
+  mimeType: SafeImageMime.optional(),
 });
 
 const ChatHistoryItemSchema = z.object({
@@ -31,30 +81,34 @@ const ChatHistoryItemSchema = z.object({
   text: z.string().max(12_000).optional().default(""),
 });
 
-export const ChatPayloadSchema = z.object({
-  message: z.string().max(6_000).optional().default(""),
-  history: z.array(ChatHistoryItemSchema).max(30).optional().default([]),
-  context: z.string().max(20_000).optional(),
-  images: z.array(ChatImageSchema).max(4).optional().default([]),
-  localDate: DateStrSchema.optional(),
-  executeAgentActions: z.boolean().optional().default(true),
-  currentWeightFallback: z.number().min(30).max(250).optional(),
-  customTargetsFallback: z
-    .object({
-      calories: z.number().optional(),
-      protein: z.number().optional(),
-      carbs: z.number().optional(),
-      fats: z.number().optional(),
-    })
-    .optional(),
-});
+export const ChatPayloadSchema = z
+  .object({
+    message: z.string().max(6_000).optional().default(""),
+    history: z.array(ChatHistoryItemSchema).max(30).optional().default([]),
+    context: z.string().max(20_000).optional(),
+    images: z.array(ChatImageSchema).max(4).optional().default([]),
+    localDate: DateStrSchema.optional(),
+    executeAgentActions: z.boolean().optional().default(true),
+    currentWeightFallback: z.number().finite().min(0).max(500).optional(),
+    customTargetsFallback: z
+      .object({
+        calories: z.number().finite().min(0).max(20_000).optional(),
+        protein: z.number().finite().min(0).max(2_000).optional(),
+        carbs: z.number().finite().min(0).max(3_000).optional(),
+        fats: z.number().finite().min(0).max(1_000).optional(),
+      })
+      .optional(),
+  })
+  .refine(d => Boolean(d.message.trim()) || (Array.isArray(d.images) && d.images.length > 0), {
+    message: "Provide a message or attach at least one image",
+  });
 
 export const ExtractMenuPayloadSchema = z.object({
   files: z
     .array(
       z.object({
-        base64: z.string().min(1).max(14_000_000),
-        mimeType: z.string().min(3).max(100),
+        base64: Base64Payload(14_000_000),
+        mimeType: SafeMenuMime,
       })
     )
     .min(1)
@@ -83,10 +137,10 @@ export const GetDailyGuidancePayloadSchema = z.object({
   menuItems: z.array(z.string().max(160)).max(60).optional().default([]),
   remaining: z
     .object({
-      calories: z.number().min(0).max(15_000),
-      protein: z.number().min(0).max(1_000),
-      carbs: z.number().min(0).max(2_000),
-      fats: z.number().min(0).max(1_000),
+      calories: z.number().finite().min(0).max(20_000),
+      protein: z.number().finite().min(0).max(2_000),
+      carbs: z.number().finite().min(0).max(3_000),
+      fats: z.number().finite().min(0).max(1_000),
     })
     .optional(),
   goal: z.string().max(60).optional(),
@@ -96,13 +150,13 @@ export const GetDailyGuidancePayloadSchema = z.object({
 
 export const GenerateRecipesPayloadSchema = z
   .object({
-    ingredients: z.array(z.string().max(120)).max(80).optional(),
+    ingredients: z.array(SafeText(120)).max(80).optional(),
     pantryItems: z
       .array(
         z.object({
           id: z.string().max(120).optional(),
           name: SafeText(120),
-          quantity: z.number().min(0).max(100_000),
+          quantity: z.number().finite().min(0).max(100_000),
           unit: z.string().max(40),
           category: z.string().max(40).optional(),
         })
@@ -123,8 +177,8 @@ export const GenerateRecipesPayloadSchema = z
   );
 
 export const AnalyzePlatePayloadSchema = z.object({
-  image: z.string().min(1).max(8_000_000),
-  mimeType: z.string().min(3).max(60).optional(),
+  image: Base64Payload(8_000_000),
+  mimeType: SafeImageMime.optional(),
   mealType: MealTypeSchema.optional(),
   dayName: z.string().max(40).optional(),
   menuItems: z.array(z.string().max(160)).max(60).optional().default([]),
@@ -132,7 +186,7 @@ export const AnalyzePlatePayloadSchema = z.object({
 
 export const ParseClassifyFoodPayloadSchema = z.object({
   input: SafeText(200),
-  fallbackQty: z.number().min(0).max(100_000).optional(),
+  fallbackQty: z.number().finite().min(0).max(100_000).optional(),
   defaultUnit: z.string().max(40).optional(),
   inferRealisticStock: z.boolean().optional(),
 });
@@ -155,8 +209,6 @@ export const CompassRequestSchema = z.discriminatedUnion("action", [
 ]);
 
 export type ValidatedCompassRequest = z.infer<typeof CompassRequestSchema>;
-
-const NonNegMacro = z.coerce.number().finite().min(0).max(15_000).default(0);
 
 export const CompassCommandSchema = z.object({
   action: z.enum([
@@ -194,11 +246,25 @@ export const CompassCommandSchema = z.object({
   data: z.record(z.string(), z.any()).optional().default({}),
 });
 
+function extractClampedNumber(raw: unknown, max: number): number {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? Math.max(0, Math.min(max, raw)) : 0;
+  }
+  if (typeof raw === "string") {
+    const m = raw.trim().match(/-?\d+(?:\.\d+)?/);
+    if (m) {
+      const n = Number(m[0]);
+      if (Number.isFinite(n)) return Math.max(0, Math.min(max, n));
+    }
+  }
+  return 0;
+}
+
 export function clampMacroRecord(data: Record<string, any>) {
   return {
-    calories: Math.round(NonNegMacro.parse(data.calories ?? 0)),
-    protein: Math.round(NonNegMacro.parse(data.protein ?? 0) * 10) / 10,
-    carbs: Math.round(NonNegMacro.parse(data.carbs ?? 0) * 10) / 10,
-    fats: Math.round(NonNegMacro.parse(data.fats ?? 0) * 10) / 10,
+    calories: Math.round(extractClampedNumber(data?.calories, 20_000)),
+    protein: Math.round(extractClampedNumber(data?.protein, 10_000) * 10) / 10,
+    carbs: Math.round(extractClampedNumber(data?.carbs, 10_000) * 10) / 10,
+    fats: Math.round(extractClampedNumber(data?.fats, 10_000) * 10) / 10,
   };
 }

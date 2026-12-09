@@ -20,11 +20,25 @@ export default defineConfig(({ mode }) => {
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             if (req.url?.startsWith("/api/compass") && req.method === "POST") {
-              let body = "";
-              req.on("data", chunk => {
-                body += chunk;
+              const chunks: Buffer[] = [];
+              let byteLen = 0;
+              let aborted = false;
+              req.on("data", (chunk: Buffer | string) => {
+                if (aborted) return;
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                byteLen += buf.length;
+                if (byteLen > 16 * 1024 * 1024) {
+                  aborted = true;
+                  res.statusCode = 413;
+                  res.setHeader("Content-Type", "application/json");
+                  res.end(JSON.stringify({ error: "Payload too large" }));
+                  return;
+                }
+                chunks.push(buf);
               });
               req.on("end", async () => {
+                if (aborted) return;
+                const body = Buffer.concat(chunks).toString("utf8");
                 try {
                   const parsed = JSON.parse(body || "{}");
                   const fakeReq = {

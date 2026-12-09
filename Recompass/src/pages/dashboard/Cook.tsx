@@ -37,6 +37,7 @@ import type { PantryItem, Recipe, StockStatus } from "@/types/pantry";
 
 export default function Cook() {
   const { currentUser, userProfile } = useAuth();
+  const [allPantryItems, setAllPantryItems] = useState<PantryItem[]>([]);
   const [pantryItems, setPantryItems] = useState<PantryItem[]>([]);
   const [selectedIngredients, setSelectedIngredients] = useState<string[]>([]);
   const [selectedMethods, setSelectedMethods] = useState<string[]>(["any"]);
@@ -55,6 +56,11 @@ export default function Cook() {
 
   const recipesSectionRef = useRef<HTMLDivElement>(null);
   const carouselContainerRef = useRef<HTMLDivElement>(null);
+  const loggingLockRef = useRef(false);
+  const allPantryRef = useRef<PantryItem[]>([]);
+  useEffect(() => {
+    allPantryRef.current = allPantryItems;
+  }, [allPantryItems]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [autoDeductPantry, setAutoDeductPantry] = useState(true);
@@ -99,6 +105,7 @@ export default function Cook() {
     getPantryItems(currentUser.uid)
       .then(items => {
         if (!isMounted) return;
+        setAllPantryItems(items);
         const stocked = items.filter(i => i.quantity > 0);
         setPantryItems(stocked);
         setSelectedIngredients(stocked.map(i => i.name));
@@ -112,16 +119,14 @@ export default function Cook() {
 
   const toggleSaveRecipe = (recipe: Recipe) => {
     if (!currentUser) return;
-    setSavedRecipes(prev => {
-      const exists = prev.some(
-        r => r.id === recipe.id || r.title.toLowerCase() === recipe.title.toLowerCase()
-      );
-      const updated = exists
-        ? prev.filter(r => r.id !== recipe.id && r.title.toLowerCase() !== recipe.title.toLowerCase())
-        : [recipe, ...prev];
-      saveCookPreferences(currentUser.uid, { savedRecipes: updated }).catch(() => {});
-      return updated;
-    });
+    const exists = savedRecipes.some(
+      r => r.id === recipe.id || r.title.toLowerCase() === recipe.title.toLowerCase()
+    );
+    const updated = exists
+      ? savedRecipes.filter(r => r.id !== recipe.id && r.title.toLowerCase() !== recipe.title.toLowerCase())
+      : [recipe, ...savedRecipes];
+    setSavedRecipes(updated);
+    saveCookPreferences(currentUser.uid, { savedRecipes: updated }).catch(() => {});
   };
 
   const isRecipeSaved = (recipeId: string, title: string) =>
@@ -180,7 +185,7 @@ export default function Cook() {
   };
 
   const handleAddCustomGear = (gear: string) => {
-    if (!currentUser || customGearList.includes(gear)) return;
+    if (!currentUser || customGearList.some(g => g.toLowerCase() === gear.toLowerCase())) return;
     const updated = [...customGearList, gear];
     setCustomGearList(updated);
     saveCookPreferences(currentUser.uid, { customGear: updated }).catch(() => {});
@@ -264,7 +269,8 @@ export default function Cook() {
   };
 
   const handleLogMeal = async (recipe: Recipe) => {
-    if (!currentUser) return;
+    if (!currentUser || loggingLockRef.current) return;
+    loggingLockRef.current = true;
     setLoggingRecipeId(recipe.id);
     try {
       const today = getLocalDateStr();
@@ -272,20 +278,20 @@ export default function Cook() {
       const currentHour = new Date().getHours();
       let mealType: MealType = logSlotChoice === "auto" ? "snacks" : logSlotChoice;
       if (logSlotChoice === "auto") {
-        if (currentHour >= 6 && currentHour < 11) mealType = "breakfast";
-        else if (currentHour >= 11 && currentHour < 16) mealType = "lunch";
-        else if (currentHour >= 18 && currentHour < 23) mealType = "dinner";
+        if (currentHour < 11) mealType = "breakfast";
+        else if (currentHour < 16.5) mealType = "lunch";
+        else if (currentHour >= 18) mealType = "dinner";
       }
 
       const dayLog = await getDailyLog(currentUser.uid, targetDate);
       const entry = {
-        id: Date.now().toString(),
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         name: recipe.title.toUpperCase(),
         quantity: "1 serving",
-        calories: Math.round(recipe.macros.calories || 0),
-        protein: Math.round(recipe.macros.protein || 0),
-        carbs: Math.round(recipe.macros.carbs || 0),
-        fats: Math.round(recipe.macros.fats || 0),
+        calories: Math.max(0, Math.round(Number(recipe.macros.calories) || 0)),
+        protein: Math.max(0, Math.round((Number(recipe.macros.protein) || 0) * 10) / 10),
+        carbs: Math.max(0, Math.round((Number(recipe.macros.carbs) || 0) * 10) / 10),
+        fats: Math.max(0, Math.round((Number(recipe.macros.fats) || 0) * 10) / 10),
         loggedAt: new Date().toISOString(),
       };
       await saveDailyLog(currentUser.uid, targetDate, {
@@ -294,10 +300,15 @@ export default function Cook() {
       });
 
       let deductedSummary = "";
-      if (autoDeductPantry && pantryItems.length > 0) {
+      const fullPantrySnapshot = allPantryRef.current;
+      if (autoDeductPantry && fullPantrySnapshot.length > 0) {
         try {
-          const impacts = getRecipePantryImpact(recipe.ingredients, pantryItems, recipe.pantryDeductions);
-          const updatedPantry = applyPantryDeductions(pantryItems, impacts);
+          const impacts = getRecipePantryImpact(
+            recipe.ingredients,
+            fullPantrySnapshot,
+            recipe.pantryDeductions
+          );
+          const updatedPantry = applyPantryDeductions(fullPantrySnapshot, impacts);
           const newlyLow = updatedPantry.filter(p => {
             const status = getStockStatus(p);
             const impact = impacts.find(imp => imp.matchedItem?.id === p.id);
@@ -305,22 +316,26 @@ export default function Cook() {
           });
 
           await savePantryItems(currentUser.uid, updatedPantry);
+          setAllPantryItems(updatedPantry);
           setPantryItems(updatedPantry.filter(i => i.quantity > 0));
           const deductedCount = impacts.filter(i => i.matchedItem && i.deductQuantity > 0).length;
           if (deductedCount > 0) {
             deductedSummary = ` • Deducted ${deductedCount} item${deductedCount > 1 ? "s" : ""}`;
           }
           if (newlyLow.length > 0) {
-            setRestockAlertItems(
-              newlyLow.map(p => ({
-                id: p.id,
-                name: p.name,
-                quantity: p.quantity,
-                unit: p.unit,
-                category: String(p.category),
-                status: getStockStatus(p),
-              }))
-            );
+            const incoming = newlyLow.map(p => ({
+              id: p.id,
+              name: p.name,
+              quantity: p.quantity,
+              unit: p.unit,
+              category: String(p.category),
+              status: getStockStatus(p),
+            }));
+            setRestockAlertItems(prev => {
+              const map = new Map((prev || []).map(it => [it.id, it]));
+              for (const next of incoming) map.set(next.id, next);
+              return Array.from(map.values());
+            });
             setAddedToGroceries(false);
           }
         } catch (pantryErr) {
@@ -334,7 +349,9 @@ export default function Cook() {
       }));
     } catch (err) {
       console.error("Error logging recipe meal:", err);
+      setErrorMsg("Failed to log recipe to Daily Log. Please try again.");
     } finally {
+      loggingLockRef.current = false;
       setLoggingRecipeId(null);
     }
   };
@@ -447,45 +464,12 @@ export default function Cook() {
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-white/45 pb-1 pt-0.5">
-            <span className="text-[11px] sm:text-xs leading-snug line-clamp-2 sm:line-clamp-none">
-              {activeRecipeTab === "generated"
-                ? `Tailored for ${selectedSkill.toUpperCase()} skill • ${
-                    selectedMethods.includes("any") ? "All hostel equipment" : selectedMethods.join(", ")
-                  }`
-                : "Your bookmarked hostel meals"}
-            </span>
-
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
-              <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5">
-                {(["today", "yesterday"] as const).map(dKey => (
-                  <button
-                    key={dKey}
-                    type="button"
-                    onClick={() => setLogDateChoice(dKey)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold capitalize transition-all cursor-pointer ${
-                      logDateChoice === dKey ? "bg-white text-black" : "text-white/50 hover:text-white"
-                    }`}
-                  >
-                    {dKey}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-0.5 bg-white/[0.03] border border-white/[0.08] rounded-xl p-0.5">
-                {(["auto", "breakfast", "lunch", "snacks", "dinner"] as const).map(slot => (
-                  <button
-                    key={slot}
-                    type="button"
-                    onClick={() => setLogSlotChoice(slot)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold capitalize transition-all cursor-pointer ${
-                      logSlotChoice === slot ? "bg-white text-black" : "text-white/50 hover:text-white"
-                    }`}
-                  >
-                    {slot === "breakfast" ? "B'fast" : slot}
-                  </button>
-                ))}
-              </div>
+            <div className="flex items-center justify-between gap-2 text-xs text-white/45 pt-0.5">
+              <span className="text-[11px] sm:text-xs truncate">
+                {activeRecipeTab === "generated"
+                  ? `${selectedMethods.includes("any") ? "All hostel gear" : selectedMethods.join(", ")}`
+                  : "Your bookmarked hostel meals"}
+              </span>
 
               {displayedRecipes.length > 1 && (
                 <div className="flex md:hidden items-center gap-1.5 shrink-0">
@@ -497,7 +481,7 @@ export default function Cook() {
                       type="button"
                       onClick={() => scrollToRecipeIndex(Math.max(0, activeMobileCardIndex - 1))}
                       disabled={activeMobileCardIndex === 0}
-                      className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
+                      className="w-8 h-8 flex items-center justify-center rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
                       aria-label="Previous recipe"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
@@ -508,7 +492,7 @@ export default function Cook() {
                         scrollToRecipeIndex(Math.min(displayedRecipes.length - 1, activeMobileCardIndex + 1))
                       }
                       disabled={activeMobileCardIndex >= displayedRecipes.length - 1}
-                      className="p-1 rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
+                      className="w-8 h-8 flex items-center justify-center rounded-lg text-white/70 hover:text-white disabled:opacity-25 transition-all"
                       aria-label="Next recipe"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -517,7 +501,6 @@ export default function Cook() {
                 </div>
               )}
             </div>
-          </div>
 
           {restockAlertItems && restockAlertItems.length > 0 && (
             <div className="rounded-2xl sm:rounded-3xl bg-amber-500/[0.08] border border-amber-500/20 p-4 shadow-xl animate-in fade-in slide-in-from-top-2 duration-300">
@@ -615,17 +598,21 @@ export default function Cook() {
           )}
 
           {displayedRecipes.length > 1 && (
-            <div className="flex md:hidden items-center justify-center gap-1.5 pt-1 pb-2">
+            <div className="flex md:hidden items-center justify-center gap-1 pt-1 pb-2">
               {displayedRecipes.map((r, idx) => (
                 <button
                   key={r.id}
                   type="button"
                   onClick={() => scrollToRecipeIndex(idx)}
                   aria-label={`View recipe ${idx + 1}`}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                    idx === activeMobileCardIndex ? "w-5 bg-orange-400" : "w-1.5 bg-white/25 hover:bg-white/40"
-                  }`}
-                />
+                  className="py-2 px-1 cursor-pointer flex items-center justify-center"
+                >
+                  <span
+                    className={`h-1.5 rounded-full transition-all block ${
+                      idx === activeMobileCardIndex ? "w-5 bg-orange-400" : "w-1.5 bg-white/25 hover:bg-white/40"
+                    }`}
+                  />
+                </button>
               ))}
             </div>
           )}
@@ -648,6 +635,10 @@ export default function Cook() {
         }
         isLogging={activeCookingRecipe ? loggingRecipeId === activeCookingRecipe.id : false}
         loggedMessage={activeCookingRecipe ? loggedStatus[activeCookingRecipe.id] : undefined}
+        logDateChoice={logDateChoice}
+        logSlotChoice={logSlotChoice}
+        onChangeLogDate={setLogDateChoice}
+        onChangeLogSlot={setLogSlotChoice}
         onClose={() => setActiveCookingRecipe(null)}
         onToggleSave={toggleSaveRecipe}
         onLogMeal={handleLogMeal}

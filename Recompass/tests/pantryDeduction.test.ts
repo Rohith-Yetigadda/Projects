@@ -102,4 +102,52 @@ describe("pantryDeduction", () => {
     expect(updatedPB.quantity).toBe(0);
     expect(getStockStatus(updatedPB)).toBe("depleted");
   });
+
+  it("handles leading decimals, non-mixed fractions, potato plurals, empty names, and 0-qty depletion without unit flipping", () => {
+    expect(parseRecipeIngredient(".5 cup Oats")).toEqual({
+      raw: ".5 cup Oats",
+      quantity: 0.5,
+      unit: "cup",
+      name: "Oats",
+    });
+    expect(parseRecipeIngredient("12/20 cup Milk")).toEqual({
+      raw: "12/20 cup Milk",
+      quantity: 0.6,
+      unit: "cup",
+      name: "Milk",
+    });
+    expect(parseRecipeIngredient("2 boxes Pasta")).toEqual({
+      raw: "2 boxes Pasta",
+      quantity: 2,
+      unit: "box",
+      name: "Pasta",
+    });
+
+    const potato: PantryItem = { id: "pot", name: "Potato", quantity: 1, unit: "kg", category: "Produce" };
+    const blank: PantryItem = { id: "blank", name: "   ", quantity: 1, unit: "pcs", category: "Other" };
+    expect(matchPantryItem("2 potatoes", [blank, potato])?.id).toBe("pot");
+    expect(calculateDeductionAmount(potato, 0, "g")).toBe(0);
+
+    // 1kg minus 0.9999kg must round to 0 kg cleanly rather than flipping to "0 g"
+    const depleted = applyPantryDeductions(
+      [potato],
+      [
+        {
+          ingredientStr: "1kg Potato",
+          matchedItem: potato,
+          deductQuantity: 0.9999,
+          remainingQuantity: 0,
+          deductedDisplay: "-1 kg",
+          remainingDisplay: "depleted",
+          statusBefore: "in_stock",
+          statusAfter: "depleted",
+          willBeLowStock: false,
+          willDeplete: true,
+          notInPantry: false,
+        },
+      ]
+    );
+    expect(depleted[0].quantity).toBe(0);
+    expect(depleted[0].unit).toBe("kg");
+  });
 });

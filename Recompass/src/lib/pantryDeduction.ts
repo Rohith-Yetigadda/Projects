@@ -45,23 +45,24 @@ export function parseRecipeIngredient(rawIngredient: string): ParsedIngredient {
   const str = (rawIngredient || "").trim();
   if (!str) return { raw: "", name: "", quantity: 1, unit: "pcs" };
 
-  // 1. Match leading fraction e.g. "1/2 cup" or "1 1/2 tbsp"
-  const fractionMatch = str.match(/^(\d+)?\s*(\d+)\/(\d+)\s*(?:of\s+)?(.*)$/i);
+  // 1. Match leading mixed or simple fraction e.g. "1/2 cup" or "1 1/2 tbsp"
+  const fractionMatch = str.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)\s*(?:of\s+)?(.*)$/i);
   if (fractionMatch) {
     const whole = fractionMatch[1] ? parseFloat(fractionMatch[1]) : 0;
     const num = parseFloat(fractionMatch[2]);
-    const den = parseFloat(fractionMatch[3]) || 1;
-    const qty = whole + num / den;
+    const den = parseFloat(fractionMatch[3]);
+    const qty = den > 0 ? whole + num / den : whole || 1;
     const rest = fractionMatch[4].trim();
     const { unit, name } = extractUnitAndName(rest);
     return { raw: str, name, quantity: qty, unit };
   }
 
-  // 2. Match standard number or decimal or word-number
-  const numMatch = str.match(/^((?:\d+(?:\.\d+)?)|half|quarter|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:of\s+)?(.*)$/i);
+  // 2. Match standard number, leading decimal (.5), or word-number
+  const numMatch = str.match(/^((?:\d+(?:\.\d+)?|\.\d+)|half|quarter|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:of\s+)?(.*)$/i);
   if (numMatch) {
     const numToken = numMatch[1].toLowerCase();
-    const qty = WORD_NUMBERS[numToken] !== undefined ? WORD_NUMBERS[numToken] : parseFloat(numToken) || 1;
+    const parsedNum = parseFloat(numToken);
+    const qty = WORD_NUMBERS[numToken] !== undefined ? WORD_NUMBERS[numToken] : Number.isFinite(parsedNum) ? parsedNum : 1;
     const rest = numMatch[2].trim();
     const { unit, name } = extractUnitAndName(rest);
     return { raw: str, name, quantity: qty, unit };
@@ -74,22 +75,24 @@ export function parseRecipeIngredient(rawIngredient: string): ParsedIngredient {
 
 function extractUnitAndName(rest: string): { unit: string; name: string } {
   // Regex for known units
-  const unitMatch = rest.match(/^(nos?|pcs?|pieces?|scoops?|tbsp|tablespoons?|tsp|teaspoons?|pinch|pinches|dash|dashes|cups?|mugs?|glasses?|slices?|packs?|packets?|jars?|bottles?|tubs?|cans?|g|gm|gms|grams?|kg|ml|l|ltr|liters?|litres?)\s+(?:of\s+)?(.*)$/i);
+  const unitMatch = rest.match(/^(nos?|pcs?|pieces?|scoops?|servings?|tbsp|tablespoons?|tsp|teaspoons?|pinch|pinches|dash|dashes|cups?|mugs?|glasses?|slices?|packs?|packets?|cartons?|boxes?|box|jars?|bottles?|tubs?|cans?|g|gm|gms|grams?|kg|kgs|ml|l|ltr|liters?|litres?)\s+(?:of\s+)?(.*)$/i);
   if (unitMatch) {
     const rawUnit = unitMatch[1].toLowerCase();
     const rawName = unitMatch[2].trim();
     let normUnit = "pcs";
     if (/^(g|gm|gms|grams?)$/.test(rawUnit)) normUnit = "g";
-    else if (/^(kg)$/.test(rawUnit)) normUnit = "kg";
+    else if (/^(kg|kgs)$/.test(rawUnit)) normUnit = "kg";
     else if (/^(ml)$/.test(rawUnit)) normUnit = "ml";
     else if (/^(l|ltr|liters?|litres?)$/.test(rawUnit)) normUnit = "l";
     else if (/^(tbsp|tablespoons?)$/.test(rawUnit)) normUnit = "tbsp";
     else if (/^(tsp|teaspoons?)$/.test(rawUnit)) normUnit = "tsp";
     else if (/^(pinch|pinches|dash|dashes)$/.test(rawUnit)) normUnit = "pinch";
     else if (/^(scoops?)$/.test(rawUnit)) normUnit = "scoop";
+    else if (/^(servings?)$/.test(rawUnit)) normUnit = "serving";
     else if (/^(cups?|mugs?|glasses?)$/.test(rawUnit)) normUnit = "cup";
     else if (/^(slices?)$/.test(rawUnit)) normUnit = "slice";
-    else if (/^(packs?|packets?)$/.test(rawUnit)) normUnit = "pack";
+    else if (/^(packs?|packets?|cartons?)$/.test(rawUnit)) normUnit = "pack";
+    else if (/^(box|boxes)$/.test(rawUnit)) normUnit = "box";
     else if (/^(jars?|bottles?|tubs?|cans?)$/.test(rawUnit)) normUnit = "jar";
     return { unit: normUnit, name: cleanIngredientName(rawName) };
   }
@@ -109,6 +112,17 @@ export function cleanIngredientName(name: string): string {
     .trim();
 }
 
+function toSingularFood(s: string): string {
+  return s
+    .replace(/ies$/, "y")
+    .replace(/(?:oes|sses|shes|ches|xes|zes)$/, m => m.slice(0, -2))
+    .replace(/s$/, "");
+}
+
+function escapeRegExpStr(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Fuzzy matches an ingredient against a student's pantry inventory.
  */
@@ -122,24 +136,38 @@ export function matchPantryItem(ingredientName: string, pantryItems: PantryItem[
   if (exact) return exact;
 
   // 2. Singular / plural variants
-  const targetSingular = target.replace(/s$/, "").replace(/es$/, "");
+  const targetSingular = toSingularFood(target);
   const pluralVariant = pantryItems.find(p => {
-    const pSingular = p.name.trim().toLowerCase().replace(/s$/, "").replace(/es$/, "");
-    return pSingular === targetSingular;
+    const pLower = p.name.trim().toLowerCase();
+    if (!pLower) return false;
+    return toSingularFood(pLower) === targetSingular;
   });
   if (pluralVariant) return pluralVariant;
 
-  // 3. Substring match (either pantry name contains target or target contains pantry name)
+  // 3. Whole-word boundary match before loose substring match
+  const wordMatch = pantryItems.find(p => {
+    const pLower = p.name.trim().toLowerCase();
+    if (!pLower) return false;
+    return (
+      new RegExp(`\\b${escapeRegExpStr(pLower)}\\b`).test(target) ||
+      new RegExp(`\\b${escapeRegExpStr(target)}\\b`).test(pLower)
+    );
+  });
+  if (wordMatch) return wordMatch;
+
+  // 4. Substring match (either pantry name contains target or target contains pantry name)
   const substring = pantryItems.find(p => {
     const pLower = p.name.trim().toLowerCase();
+    if (!pLower) return false;
     return target.includes(pLower) || pLower.includes(target);
   });
   if (substring) return substring;
 
-  // 4. Token overlap match (e.g. "Whey Protein Powder" vs "Whey Protein")
+  // 5. Token overlap match (e.g. "Whey Protein Powder" vs "Whey Protein")
   const targetTokens = target.split(/\s+/).filter(t => t.length > 2);
   for (const p of pantryItems) {
     const pTokens = p.name.toLowerCase().split(/\s+/).filter(t => t.length > 2);
+    if (pTokens.length === 0) continue;
     const overlap = targetTokens.filter(t => pTokens.includes(t));
     if (overlap.length > 0 && (overlap.length >= pTokens.length || overlap.length >= targetTokens.length)) {
       return p;
@@ -165,8 +193,21 @@ export function calculateDeductionAmount(
   parsedUnit: string,
   ingredientName?: string
 ): number {
-  const pUnit = (pantryItem.unit || "pcs").toLowerCase().trim();
-  const rUnit = (parsedUnit || "pcs").toLowerCase().trim();
+  const safeParsedQty = Number.isFinite(parsedQty) && parsedQty >= 0 ? parsedQty : 1;
+  if (safeParsedQty === 0) return 0;
+
+  const normalizeU = (u: string) => {
+    const low = u.toLowerCase().trim();
+    if (/^(l|ltr|liter|liters|litre|litres)$/.test(low)) return "l";
+    if (/^(kg|kgs|kilogram|kilograms)$/.test(low)) return "kg";
+    if (/^(g|gm|gms|gram|grams)$/.test(low)) return "g";
+    if (/^(carton|cartons|pack|packs|packet|packets)$/.test(low)) return "pack";
+    if (/^(box|boxes)$/.test(low)) return "box";
+    if (/^(serving|servings)$/.test(low)) return "serving";
+    return low;
+  };
+  const pUnit = normalizeU(pantryItem.unit || "pcs");
+  const rUnit = normalizeU(parsedUnit || "pcs");
   const name = (ingredientName || pantryItem.name || "").toLowerCase().trim();
 
   // Same unit: direct deduction
@@ -176,146 +217,138 @@ export function calculateDeductionAmount(
     (pUnit.startsWith("pc") && rUnit.startsWith("pc")) ||
     (pUnit.startsWith("slice") && rUnit.startsWith("slice"))
   ) {
-    return parsedQty;
+    return safeParsedQty;
   }
 
   // Grams to Kg or vice versa
-  if (pUnit === "kg" && (rUnit === "g" || rUnit === "gram" || rUnit === "grams")) {
-    return Math.round((parsedQty / 1000) * 1000) / 1000;
+  if (pUnit === "kg" && rUnit === "g") {
+    return Math.round((safeParsedQty / 1000) * 1000) / 1000;
   }
-  if (pUnit === "g" && (rUnit === "kg" || rUnit === "kilogram" || rUnit === "kilograms")) {
-    return parsedQty * 1000;
+  if (pUnit === "g" && rUnit === "kg") {
+    return safeParsedQty * 1000;
   }
 
   // Milliliters to Liters or vice versa
   if (pUnit === "l" && (rUnit === "ml" || rUnit === "milliliter" || rUnit === "milliliters")) {
-    return Math.round((parsedQty / 1000) * 1000) / 1000;
+    return Math.round((safeParsedQty / 1000) * 1000) / 1000;
   }
-  if (pUnit === "ml" && (rUnit === "l" || rUnit === "liter" || rUnit === "liters")) {
-    return parsedQty * 1000;
+  if (pUnit === "ml" && rUnit === "l") {
+    return safeParsedQty * 1000;
   }
 
   // Scoops (Protein Powder ~30g, Creatine ~5g)
   if (pUnit === "g" && (rUnit === "scoop" || rUnit === "scoops")) {
     const perScoop = name.includes("creatine") ? 5 : 30;
-    return parsedQty * perScoop;
+    return safeParsedQty * perScoop;
   }
   if (pUnit === "kg" && (rUnit === "scoop" || rUnit === "scoops")) {
     const perScoop = name.includes("creatine") ? 5 : 30;
-    return Math.round(((parsedQty * perScoop) / 1000) * 1000) / 1000;
+    return Math.round(((safeParsedQty * perScoop) / 1000) * 1000) / 1000;
   }
-  if ((pUnit === "scoop" || pUnit === "scoops") && (rUnit === "g" || rUnit === "gram" || rUnit === "grams")) {
+  if ((pUnit === "scoop" || pUnit === "scoops") && rUnit === "g") {
     const perScoop = name.includes("creatine") ? 5 : 30;
-    return Math.round((parsedQty / perScoop) * 10) / 10;
+    return Math.round((safeParsedQty / perScoop) * 10) / 10;
   }
 
   // Teaspoons (tsp) - 1 tsp = 5ml, ~3g spice
   if (rUnit === "tsp" || rUnit === "teaspoon" || rUnit === "teaspoons") {
-    if (pUnit === "ml") return parsedQty * 5;
-    if (pUnit === "l") return Math.round((parsedQty * 0.005) * 1000) / 1000;
-    if (pUnit === "g") return parsedQty * 3;
-    if (pUnit === "kg") return Math.round((parsedQty * 0.003) * 1000) / 1000;
-    if (["bottle", "bottles", "jar", "jars"].includes(pUnit)) return Math.round((parsedQty * 0.01) * 100) / 100;
-    if (["pack", "packs"].includes(pUnit)) return Math.round((parsedQty * 0.02) * 100) / 100;
+    if (pUnit === "ml") return safeParsedQty * 5;
+    if (pUnit === "l") return Math.round((safeParsedQty * 0.005) * 1000) / 1000;
+    if (pUnit === "g") return safeParsedQty * 3;
+    if (pUnit === "kg") return Math.round((safeParsedQty * 0.003) * 1000) / 1000;
+    if (["bottle", "bottles", "jar", "jars"].includes(pUnit)) return Math.round((safeParsedQty * 0.01) * 100) / 100;
+    if (["pack", "box"].includes(pUnit)) return Math.round((safeParsedQty * 0.02) * 100) / 100;
   }
 
   // Tablespoons (tbsp) - 1 tbsp = 15ml, ~16g PB/jam, ~12g other
   if (rUnit === "tbsp" || rUnit === "tablespoon" || rUnit === "tablespoons") {
-    if (pUnit === "ml") return parsedQty * 15;
-    if (pUnit === "l") return Math.round((parsedQty * 0.015) * 1000) / 1000;
+    if (pUnit === "ml") return safeParsedQty * 15;
+    if (pUnit === "l") return Math.round((safeParsedQty * 0.015) * 1000) / 1000;
     if (pUnit === "g") {
       const gPerTbsp = name.includes("peanut") || name.includes("jam") || name.includes("butter") ? 16 : 12;
-      return parsedQty * gPerTbsp;
+      return safeParsedQty * gPerTbsp;
     }
     if (pUnit === "kg") {
       const gPerTbsp = name.includes("peanut") || name.includes("jam") || name.includes("butter") ? 16 : 12;
-      return Math.round(((parsedQty * gPerTbsp) / 1000) * 1000) / 1000;
+      return Math.round(((safeParsedQty * gPerTbsp) / 1000) * 1000) / 1000;
     }
     if (["jar", "jars", "tub", "tubs"].includes(pUnit)) {
-      // 1 tbsp is ~16g out of ~350g-400g jar -> ~0.04 jar
-      return Math.round((parsedQty * 0.04) * 100) / 100;
+      return Math.round((safeParsedQty * 0.04) * 100) / 100;
     }
     if (["bottle", "bottles"].includes(pUnit)) {
-      return Math.round((parsedQty * 0.03) * 100) / 100;
+      return Math.round((safeParsedQty * 0.03) * 100) / 100;
     }
-    if (["pack", "packs"].includes(pUnit)) {
-      // 1 tbsp mayo/ketchup (~15g) from a 200-250g pack -> ~0.06 - 0.08 pack
-      return Math.round((parsedQty * 0.07) * 100) / 100;
+    if (["pack", "box"].includes(pUnit)) {
+      return Math.round((safeParsedQty * 0.07) * 100) / 100;
     }
   }
 
   // Pinches & Dashes (1 pinch = 1g)
   if (rUnit === "pinch" || rUnit === "pinches" || rUnit === "dash" || rUnit === "dashes") {
-    if (pUnit === "g") return parsedQty * 1;
-    if (pUnit === "kg") return Math.round((parsedQty * 0.001) * 1000) / 1000;
-    if (pUnit === "ml") return parsedQty * 1;
+    if (pUnit === "g") return safeParsedQty * 1;
+    if (pUnit === "kg") return Math.round((safeParsedQty * 0.001) * 1000) / 1000;
+    if (pUnit === "ml") return safeParsedQty * 1;
   }
 
   // Cups (1 cup ~ 250ml, ~100g oats/flour)
   if (rUnit === "cup" || rUnit === "cups") {
-    if (pUnit === "ml") return parsedQty * 250;
-    if (pUnit === "l") return Math.round((parsedQty * 0.25) * 100) / 100;
-    if (pUnit === "g") return parsedQty * 100;
-    if (pUnit === "kg") return Math.round((parsedQty * 0.1) * 100) / 100;
-    if (["pack", "packs"].includes(pUnit)) return Math.round((parsedQty * 0.5) * 10) / 10;
+    if (pUnit === "ml") return safeParsedQty * 250;
+    if (pUnit === "l") return Math.round((safeParsedQty * 0.25) * 100) / 100;
+    if (pUnit === "g") return safeParsedQty * 100;
+    if (pUnit === "kg") return Math.round((safeParsedQty * 0.1) * 100) / 100;
+    if (["pack", "box"].includes(pUnit)) return Math.round((safeParsedQty * 0.5) * 10) / 10;
   }
 
-  // Jars & Tubs vs Grams / Kg (e.g. 1 jar Peanut Butter vs 16g-32g)
+  // Jars & Tubs vs Grams / Kg
   if (["jar", "jars", "tub", "tubs"].includes(pUnit)) {
-    if (rUnit === "g" || rUnit === "gram" || rUnit === "grams") {
-      // Standard peanut butter/jam jar ~ 350-400g
-      return Math.round((parsedQty / 400) * 100) / 100;
+    if (rUnit === "g") {
+      return Math.round((safeParsedQty / 400) * 100) / 100;
     }
     if (rUnit === "kg") {
-      return Math.round((parsedQty / 0.4) * 100) / 100;
+      return Math.round((safeParsedQty / 0.4) * 100) / 100;
     }
   }
 
-  // Fluid Containers (e.g. Pantry in "packs" or "bottle", recipe in "ml" or "l")
-  if (["pack", "packs", "bottle", "bottles", "carton"].includes(pUnit)) {
+  // Fluid & Dry Packs (e.g. Pantry in "packs" or "bottle", recipe in "ml" or "l" or "g")
+  if (["pack", "bottle", "bottles", "box"].includes(pUnit)) {
     if (rUnit === "ml" || rUnit === "milliliter") {
-      // Assume typical 500ml milk packet/carton/bottle
-      return Math.round((parsedQty / 500) * 100) / 100;
+      return Math.round((safeParsedQty / 500) * 100) / 100;
     }
-    if (rUnit === "l" || rUnit === "liter") {
-      return Math.round((parsedQty * 2) * 100) / 100;
+    if (rUnit === "l") {
+      return Math.round((safeParsedQty * 2) * 100) / 100;
     }
-    if (rUnit === "g" || rUnit === "gram" || rUnit === "grams") {
-      // Standard dry pack ~ 400-500g
-      return Math.round((parsedQty / 500) * 100) / 100;
+    if (rUnit === "g") {
+      return Math.round((safeParsedQty / 500) * 100) / 100;
     }
   }
 
-  // Bread & Cheese: Pack vs Slices (e.g. 1 pack Bread vs 2 slices Bread)
-  if (["pack", "packs"].includes(pUnit) && ["slice", "slices"].includes(rUnit)) {
-    // 1 standard bread/cheese pack ~ 16 slices
-    return Math.round((parsedQty / 16) * 100) / 100;
+  // Bread & Cheese: Pack vs Slices
+  if (pUnit === "pack" && ["slice", "slices"].includes(rUnit)) {
+    return Math.round((safeParsedQty / 16) * 100) / 100;
   }
-  if (["slice", "slices"].includes(pUnit) && ["pack", "packs"].includes(rUnit)) {
-    return parsedQty * 16;
+  if (["slice", "slices"].includes(pUnit) && rUnit === "pack") {
+    return safeParsedQty * 16;
   }
 
-  // Discrete pieces vs slices (e.g. Bread slices vs pcs)
+  // Discrete pieces vs slices
   if (
-    ["slice", "slices", "pcs", "piece", "pieces"].includes(pUnit) &&
-    ["slice", "slices", "pcs", "piece", "pieces"].includes(rUnit)
+    ["slice", "slices", "pcs", "piece", "pieces", "serving"].includes(pUnit) &&
+    ["slice", "slices", "pcs", "piece", "pieces", "serving"].includes(rUnit)
   ) {
-    return parsedQty;
+    return safeParsedQty;
   }
 
-  // Special heuristic: if pUnit is pack and item is bread/cheese, but rUnit was omitted or passed as pcs
-  if (["pack", "packs"].includes(pUnit) && (name.includes("bread") || name.includes("cheese")) && parsedQty <= 6) {
-    // Likely 1-4 slices
-    return Math.round((parsedQty / 16) * 100) / 100;
+  // Special heuristic: bread/cheese slice without unit
+  if (pUnit === "pack" && (name.includes("bread") || name.includes("cheese")) && safeParsedQty <= 6) {
+    return Math.round((safeParsedQty / 16) * 100) / 100;
   }
 
-  // Special heuristic: if pUnit is kg and item is oats/flour/sugar and parsedQty >= 10, likely grams
-  if (pUnit === "kg" && parsedQty >= 5 && (rUnit === "pcs" || rUnit === "")) {
-    return Math.round((parsedQty / 1000) * 1000) / 1000;
+  // Special heuristic: kg vs grams omitted unit
+  if (pUnit === "kg" && safeParsedQty >= 5 && (rUnit === "pcs" || rUnit === "")) {
+    return Math.round((safeParsedQty / 1000) * 1000) / 1000;
   }
 
-  // Default fallback: deduct parsed quantity or 1
-  return parsedQty > 0 ? parsedQty : 1;
+  return safeParsedQty > 0 ? safeParsedQty : 1;
 }
 
 /**
@@ -438,20 +471,21 @@ export function applyPantryDeductions(pantryItems: PantryItem[], impactList: Pan
     if (!toDeduct) return item;
 
     const unit = (item.unit || "pcs").toLowerCase().trim();
-    let newQty = Math.max(0, item.quantity - toDeduct);
+    const roundedNative = Math.round(Math.max(0, (Number(item.quantity) || 0) - toDeduct) * 1000) / 1000;
+    let newQty = roundedNative;
     let newUnit = item.unit;
 
-    // Convert sub-kilogram quantities to grams (e.g. 1kg - 30g = 970g)
-    if (unit === "kg" && newQty < 1 && newQty > 0) {
-      newQty = Math.round(newQty * 1000);
+    // Convert sub-kilogram quantities to grams only while strictly > 0 (e.g. 1kg - 30g = 970g, 1kg - 1kg stays 0 kg)
+    if (unit === "kg" && roundedNative < 1 && roundedNative > 0) {
+      newQty = Math.round(roundedNative * 1000);
       newUnit = "g";
     }
-    // Convert sub-liter quantities to ml (e.g. 1L - 100ml = 900ml)
-    else if (unit === "l" && newQty < 1 && newQty > 0) {
-      newQty = Math.round(newQty * 1000);
+    // Convert sub-liter quantities to ml only while strictly > 0 (e.g. 1L - 100ml = 900ml, 1L - 1L stays 0 l)
+    else if (unit === "l" && roundedNative < 1 && roundedNative > 0) {
+      newQty = Math.round(roundedNative * 1000);
       newUnit = "ml";
     } else {
-      newQty = Math.round(newQty * 100) / 100;
+      newQty = Math.round(roundedNative * 100) / 100;
     }
 
     return {

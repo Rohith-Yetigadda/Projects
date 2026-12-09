@@ -5,9 +5,9 @@ import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
   BarChart, Bar, Cell
 } from "recharts";
-import { TrendingUp, Activity, Flame, Sparkles, CheckCircle2, Pencil, Scale, Check } from "lucide-react";
+import { TrendingUp, Activity, Flame, Sparkles, CheckCircle2, Pencil, Scale, Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { getCachedData, setCachedData } from "@/lib/dataCache";
-import { getLocalDateStr } from "@/lib/dateUtils";
+import { getLocalDateStr, parseLocalDateStr, shiftLocalDateStr } from "@/lib/dateUtils";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { isDemoModeActive } from "@/services/demoStore";
 import { getLogsForDates, getWeightHistory, recordWeightCheckin } from "@/services/progressService";
@@ -26,11 +26,27 @@ type DailyProgressItem = {
   rings: RingData[];
 };
 
-type WeightEntry = {
+type ChartWeightEntry = {
   date: string;
   label: string;
   weight: number;
 };
+
+type RawWeightEntry = {
+  date: string;
+  weight: number;
+};
+
+function formatWeightChartList(raw: RawWeightEntry[], startStr?: string, endStr?: string): ChartWeightEntry[] {
+  const windowed =
+    startStr && endStr ? raw.filter(w => w.date >= startStr && w.date <= endStr) : [];
+  const source = windowed.length >= 2 ? windowed : raw.slice(-14);
+  return source.map(w => ({
+    date: w.date,
+    label: parseLocalDateStr(w.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+    weight: Number(w.weight),
+  }));
+}
 
 function buildDayRings(
   idx: number,
@@ -75,24 +91,40 @@ function buildDayRings(
 
 export default function Progress() {
   const { currentUser, userProfile, refreshProfile } = useAuth();
+  const [weekOffset, setWeekOffset] = useState(0);
+  const uidPrefix = currentUser?.uid || "anon";
+  const initialEndDate = getLocalDateStr();
+  const initialCacheKey = `${uidPrefix}:progress_w_${initialEndDate}`;
   const cachedProgress = !isDemoModeActive()
-    ? getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>("progress_7_days_v2")
+    ? getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>(initialCacheKey)
     : null;
-  const cachedWeights = !isDemoModeActive() ? getCachedData<WeightEntry[]>("weight_history_v1") : null;
+  const cachedWeights = !isDemoModeActive() ? getCachedData<RawWeightEntry[]>(`${uidPrefix}:weight_history_v2`) : null;
   const [loading, setLoading] = useState(!cachedProgress);
+  const [weekLoading, setWeekLoading] = useState(false);
   const [chartData, setChartData] = useState<DailyProgressItem[]>(cachedProgress?.chartData || []);
   const [targetCalories, setTargetCalories] = useState(cachedProgress?.targetCals || 2000);
   const [targetProtein, setTargetProtein] = useState(cachedProgress?.targetPro || 120);
   const [stats, setStats] = useState(cachedProgress?.stats || { avgCals: 0, avgPro: 0, activeDays: 0 });
   const [chartTab, setChartTab] = useState<"calories" | "protein" | "weight">("calories");
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
-  const [weightHistory, setWeightHistory] = useState<WeightEntry[]>(cachedWeights || []);
+  const [allWeights, setAllWeights] = useState<RawWeightEntry[]>(cachedWeights || []);
+  const [weightHistory, setWeightHistory] = useState<ChartWeightEntry[]>(() =>
+    cachedWeights ? formatWeightChartList(cachedWeights) : []
+  );
   const [weightInput, setWeightInput] = useState<string>(() => (userProfile?.weight ? String(userProfile.weight) : ""));
+  const [weightError, setWeightError] = useState<string | null>(null);
   const [savingWeight, setSavingWeight] = useState(false);
   const [weightSaved, setWeightSaved] = useState(false);
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
+  const weightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isTooltipDismissed, setIsTooltipDismissed] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (weightTimerRef.current) clearTimeout(weightTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
@@ -112,8 +144,25 @@ export default function Progress() {
   useEffect(() => {
     if (!currentUser) return;
     let isMounted = true;
+    const baseTodayStr = getLocalDateStr();
+    const endDateStr = shiftLocalDateStr(baseTodayStr, -(weekOffset * 7));
+    const startDateStr = shiftLocalDateStr(endDateStr, -6);
+    const weekCacheKey = `${currentUser.uid}:progress_w_${endDateStr}`;
 
-    const fetchLast7Days = async () => {
+    const fetchWeek = async () => {
+      const cacheHit = !isDemoModeActive()
+        ? getCachedData<{ chartData: DailyProgressItem[]; stats: any; targetCals: number; targetPro: number }>(weekCacheKey)
+        : null;
+      if (cacheHit && isMounted) {
+        setChartData(cacheHit.chartData);
+        setStats(cacheHit.stats);
+        setTargetCalories(cacheHit.targetCals);
+        setTargetProtein(cacheHit.targetPro);
+        setLoading(false);
+      } else if (isMounted) {
+        setWeekLoading(true);
+      }
+
       try {
         const calc = calculateMacroTargets(userProfile);
         const targetCals = calc.calories;
@@ -124,16 +173,15 @@ export default function Progress() {
         if (isMounted) {
           setTargetCalories(targetCals);
           setTargetProtein(targetPro);
+          setSelectedDayIdx(null);
         }
 
-        // Build list of last 7 dates using local date utility
         const dateItems: { dateStr: string; displayDate: string; dayName: string }[] = [];
         for (let i = 6; i >= 0; i--) {
-          const d = new Date();
-          d.setDate(d.getDate() - i);
-          const dateStr = getLocalDateStr(d);
-          const displayDate = d.toLocaleDateString("en-US", { weekday: 'short', month: 'numeric', day: 'numeric' });
-          const dayName = d.toLocaleDateString("en-US", { weekday: 'short' });
+          const dateStr = shiftLocalDateStr(endDateStr, -i);
+          const d = parseLocalDateStr(dateStr);
+          const displayDate = d.toLocaleDateString("en-US", { weekday: "short", month: "numeric", day: "numeric" });
+          const dayName = d.toLocaleDateString("en-US", { weekday: "short" });
           dateItems.push({ dateStr, displayDate, dayName });
         }
 
@@ -145,20 +193,14 @@ export default function Progress() {
         if (!isMounted) return;
 
         if (weightsRaw.length > 0) {
-          const parsedWeights: WeightEntry[] = weightsRaw
-            .slice(-14)
-            .map(w => ({
-              date: w.date,
-              label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-              weight: Number(w.weight),
-            }));
-          setWeightHistory(parsedWeights);
-          if (!isDemoModeActive()) setCachedData("weight_history_v1", parsedWeights);
-          setWeightInput(prev => prev || String(parsedWeights[parsedWeights.length - 1].weight));
+          setAllWeights(weightsRaw);
+          setWeightHistory(formatWeightChartList(weightsRaw, startDateStr, endDateStr));
+          if (!isDemoModeActive()) setCachedData(`${currentUser.uid}:weight_history_v2`, weightsRaw);
+          setWeightInput(prev => (prev !== "" ? prev : String(weightsRaw[weightsRaw.length - 1].weight)));
         } else if (userProfile?.weight) {
           const parsed = parseFloat(String(userProfile.weight));
           if (!isNaN(parsed) && parsed >= 30) {
-            setWeightInput(prev => prev || String(parsed));
+            setWeightInput(prev => (prev !== "" ? prev : String(parsed)));
           }
         }
 
@@ -175,11 +217,20 @@ export default function Progress() {
             ...(lData.dinner || []),
             ...(lData.snacks || []),
           ];
-          const cals = Number(lData.totals?.calories) || allMeals.reduce((s, it) => s + (Number(it.calories) || 0), 0);
-          const pro = Number(lData.totals?.protein) || allMeals.reduce((s, it) => s + (Number(it.protein) || 0), 0);
-          const carbs = Number(lData.totals?.carbs) || allMeals.reduce((s, it) => s + (Number(it.carbs) || 0), 0);
-          const fats = Number(lData.totals?.fats) || allMeals.reduce((s, it) => s + (Number(it.fats) || 0), 0);
-          if (cals > 0) {
+          const hasMeals = allMeals.length > 0;
+          const cals = hasMeals
+            ? allMeals.reduce((s, it) => s + Math.max(0, Number(it.calories) || 0), 0)
+            : Math.max(0, Number(lData.totals?.calories) || 0);
+          const pro = hasMeals
+            ? allMeals.reduce((s, it) => s + Math.max(0, Number(it.protein) || 0), 0)
+            : Math.max(0, Number(lData.totals?.protein) || 0);
+          const carbs = hasMeals
+            ? allMeals.reduce((s, it) => s + Math.max(0, Number(it.carbs) || 0), 0)
+            : Math.max(0, Number(lData.totals?.carbs) || 0);
+          const fats = hasMeals
+            ? allMeals.reduce((s, it) => s + Math.max(0, Number(it.fats) || 0), 0)
+            : Math.max(0, Number(lData.totals?.fats) || 0);
+          if (cals > 0 || hasMeals) {
             totalCals += cals;
             totalPro += pro;
             daysActive++;
@@ -201,53 +252,54 @@ export default function Progress() {
         const newStats = {
           avgCals: daysActive ? Math.round(totalCals / daysActive) : 0,
           avgPro: daysActive ? Math.round(totalPro / daysActive) : 0,
-          activeDays: daysActive
+          activeDays: daysActive,
         };
 
         setChartData(data);
         setStats(newStats);
         if (!isDemoModeActive()) {
-          setCachedData("progress_7_days_v2", { chartData: data, stats: newStats, targetCals, targetPro });
+          setCachedData(weekCacheKey, { chartData: data, stats: newStats, targetCals, targetPro });
         }
       } catch (err) {
         console.error(err);
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+          setWeekLoading(false);
+        }
       }
     };
 
-    fetchLast7Days();
+    void fetchWeek();
     return () => { isMounted = false; };
-  }, [currentUser, userProfile]);
+  }, [currentUser, userProfile, weekOffset]);
 
   const handleLogWeight = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || savingWeight) return;
-    const val = parseFloat(weightInput);
-    if (isNaN(val) || val < 30 || val > 220) return;
+    const val = Number(weightInput);
+    if (!Number.isFinite(val) || val < 30 || val > 220) {
+      setWeightError("Enter a weight between 30 and 220 kg.");
+      return;
+    }
 
+    setWeightError(null);
     setSavingWeight(true);
     setWeightSaved(false);
     try {
       const todayDate = getLocalDateStr();
-      const updatedRaw = await recordWeightCheckin(
-        currentUser.uid,
-        todayDate,
-        val,
-        weightHistory.map(({ date, weight }) => ({ date, weight }))
-      );
-      const formatted: WeightEntry[] = updatedRaw.map(w => ({
-        date: w.date,
-        label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-        weight: Number(w.weight),
-      }));
-
-      setWeightHistory(formatted);
+      const updatedRaw = await recordWeightCheckin(currentUser.uid, todayDate, val, allWeights);
+      setAllWeights(updatedRaw);
+      const endDateStr = shiftLocalDateStr(todayDate, -(weekOffset * 7));
+      const startDateStr = shiftLocalDateStr(endDateStr, -6);
+      setWeightHistory(formatWeightChartList(updatedRaw, startDateStr, endDateStr));
       await refreshProfile();
       setWeightSaved(true);
-      setTimeout(() => setWeightSaved(false), 2500);
+      if (weightTimerRef.current) clearTimeout(weightTimerRef.current);
+      weightTimerRef.current = setTimeout(() => setWeightSaved(false), 2500);
     } catch (err) {
       console.error("Failed to save weight entry:", err);
+      setWeightError("Failed to save weight check-in. Please retry.");
     } finally {
       setSavingWeight(false);
     }
@@ -271,6 +323,13 @@ export default function Progress() {
     ? Math.round((weightHistory[weightHistory.length - 1].weight - weightHistory[0].weight) * 10) / 10
     : null;
 
+  const rangeLabel = (() => {
+    if (chartData.length < 7) return weekOffset === 0 ? "Last 7 Days" : `${weekOffset}w ago`;
+    const first = parseLocalDateStr(chartData[0].dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const last = parseLocalDateStr(chartData[6].dateStr).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    return `${first} – ${last}`;
+  })();
+
   return (
     <div className="w-full max-w-5xl mx-auto space-y-5 sm:space-y-7 animate-in fade-in duration-500 pb-2 sm:pb-4">
       
@@ -289,44 +348,88 @@ export default function Progress() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <form onSubmit={handleLogWeight} className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#121418] border border-white/[0.08]">
-            <Scale className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-            <input
-              type="number"
-              step="0.1"
-              min="30"
-              max="220"
-              value={weightInput}
-              onChange={(e) => setWeightInput(e.target.value)}
-              placeholder={latestWeight ? String(latestWeight) : "70.0"}
-              aria-label="Log bodyweight in kg"
-              className="w-12 bg-transparent text-xs font-bold text-white text-center focus:outline-none tabular-nums"
-            />
-            <span className="text-[10px] text-white/40 font-semibold">kg</span>
-            <button
-              type="submit"
-              disabled={savingWeight || !weightInput}
-              className="px-2.5 py-1 rounded-full bg-white text-black text-[10px] font-bold uppercase tracking-wider hover:bg-white/90 disabled:opacity-40 cursor-pointer flex items-center gap-1"
-            >
-              {weightSaved ? <Check className="w-3 h-3 text-emerald-600 stroke-[3]" /> : null}
-              <span>{weightSaved ? "Logged" : savingWeight ? "..." : "Log"}</span>
-            </button>
-          </form>
-          <div className="px-3 py-1.5 rounded-full bg-[#121418] border border-white/[0.08] text-[11px] sm:text-xs font-semibold text-white/70">
-            Target: <span className="text-white font-sans font-bold">{targetCalories}</span> kcal &middot; <span className="text-orange-400 font-bold">{targetProtein}g</span> P
+        <div className="flex flex-col items-start sm:items-end gap-1.5 self-start sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2">
+            <form onSubmit={handleLogWeight} className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#121418] border border-white/[0.08]">
+              <Scale className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <input
+                type="number"
+                step="any"
+                min="30"
+                max="220"
+                value={weightInput}
+                onChange={(e) => {
+                  setWeightInput(e.target.value);
+                  setWeightError(null);
+                }}
+                placeholder={latestWeight ? String(latestWeight) : "70.0"}
+                aria-label="Log bodyweight in kg"
+                className="w-12 bg-transparent text-xs font-bold text-white text-center focus:outline-none tabular-nums"
+              />
+              <span className="text-[10px] text-white/40 font-semibold">kg</span>
+              <button
+                type="submit"
+                disabled={savingWeight || !weightInput}
+                className="px-2.5 py-1 rounded-full bg-white text-black text-[10px] font-bold uppercase tracking-wider hover:bg-white/90 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+              >
+                {weightSaved ? <Check className="w-3 h-3 text-emerald-600 stroke-[3]" /> : null}
+                <span>{weightSaved ? "Logged" : savingWeight ? "..." : "Log"}</span>
+              </button>
+            </form>
+            <div className="px-3 py-1.5 rounded-full bg-[#121418] border border-white/[0.08] text-[11px] sm:text-xs font-semibold text-white/70">
+              Target: <span className="text-white font-sans font-bold">{targetCalories}</span> kcal &middot; <span className="text-orange-400 font-bold">{targetProtein}g</span> P
+            </div>
           </div>
+          {weightError && (
+            <p className="text-[11px] text-rose-400 font-medium px-1">{weightError}</p>
+          )}
         </div>
       </div>
 
       {/* Apple Health 7-Day Activity Ring Streak Strip */}
       <div className="rounded-3xl bg-[#121418] border border-white/[0.08] p-3.5 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between mb-3 sm:mb-4 border-b border-white/[0.06] pb-2.5 sm:pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-4 border-b border-white/[0.06] pb-2.5 sm:pb-3">
           <div className="flex items-center gap-2">
             <Flame className="w-4 h-4 text-rose-500" />
             <h2 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wider">7-Day Rings</h2>
+            {weekLoading && (
+              <span className="text-[10px] text-white/40 font-mono animate-pulse">Loading...</span>
+            )}
           </div>
-          <span className="text-[10px] text-white/40 font-mono font-medium">Tap a day</span>
+
+          <div className="flex items-center gap-1.5">
+            {weekOffset > 0 && (
+              <button
+                type="button"
+                onClick={() => setWeekOffset(0)}
+                className="px-2.5 py-1 rounded-full bg-white/[0.06] border border-white/[0.1] text-[10px] font-bold text-white/80 hover:text-white transition-colors"
+              >
+                This Week
+              </button>
+            )}
+            <div className="flex items-center gap-1 bg-white/[0.03] border border-white/[0.08] rounded-full px-1 py-0.5">
+              <button
+                type="button"
+                onClick={() => setWeekOffset(w => w + 1)}
+                aria-label="Previous week"
+                className="w-7 h-7 flex items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/[0.08] transition-colors"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] font-mono font-semibold text-white/75 px-1.5 whitespace-nowrap">
+                {rangeLabel}
+              </span>
+              <button
+                type="button"
+                onClick={() => setWeekOffset(w => Math.max(0, w - 1))}
+                disabled={weekOffset === 0}
+                aria-label="Next week"
+                className="w-7 h-7 flex items-center justify-center rounded-full text-white/60 hover:text-white hover:bg-white/[0.08] disabled:opacity-25 transition-colors"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* 7-Day Ring Bar (scales down smoothly on 360px phones -> zero overflow!) */}
@@ -558,8 +661,8 @@ export default function Progress() {
         </div>
 
         {chartTab === "calories" ? (
-          <div className="h-[250px] sm:h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-[250px] sm:h-[300px] w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <AreaChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorCals" x1="0" y1="0" x2="0" y2="1">
@@ -628,8 +731,8 @@ export default function Progress() {
             </ResponsiveContainer>
           </div>
         ) : chartTab === "protein" ? (
-          <div className="h-[250px] sm:h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-[250px] sm:h-[300px] w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" vertical={false} />
                 <XAxis 
@@ -693,8 +796,8 @@ export default function Progress() {
             </p>
           </div>
         ) : (
-          <div className="h-[250px] sm:h-[300px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="h-[250px] sm:h-[300px] w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <AreaChart data={weightHistory} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="colorWeight" x1="0" y1="0" x2="0" y2="1">
@@ -712,8 +815,9 @@ export default function Progress() {
                   dy={8} 
                 />
                 <YAxis 
-                  width={40}
+                  width={44}
                   domain={["dataMin - 1", "dataMax + 1"]}
+                  tickFormatter={(v) => Number(v).toFixed(1)}
                   stroke="rgba(255,255,255,0.35)" 
                   fontSize={10} 
                   tickLine={false} 
@@ -721,6 +825,9 @@ export default function Progress() {
                 />
                 <Tooltip 
                   active={isTooltipDismissed ? false : undefined}
+                  isAnimationActive={false}
+                  wrapperStyle={{ pointerEvents: "none", outline: "none" }}
+                  cursor={{ stroke: "rgba(255,255,255,0.15)", strokeWidth: 1, strokeDasharray: "3 3" }}
                   contentStyle={{ 
                     backgroundColor: '#161920', 
                     borderColor: 'rgba(255,255,255,0.1)', 

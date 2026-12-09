@@ -4,7 +4,9 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { X, Check, Loader2, ImagePlus, ChevronRight, Plus, FileText, Sparkles, Coffee, Sun, Moon } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { cleanFoodName } from "@/lib/portionClassifier";
 import { extractWeeklyMenuAI, saveExtractedMenu } from "@/services/menuService";
+import { createClientId } from "@/lib/idUtils";
 
 type MealPlan = {
   day: string;
@@ -14,6 +16,7 @@ type MealPlan = {
 };
 
 type FileItem = {
+  id: string;
   preview: string;       // data URL for preview (image) or empty for pdf
   base64: string;        // raw base64 (no prefix)
   mimeType: string;
@@ -21,25 +24,31 @@ type FileItem = {
   isPdf: boolean;
 };
 
-// Client-side sanitization ensuring food items never carry hardcoded portion/quantity suffixes
-function cleanFoodName(raw: string): string {
-  if (!raw) return "";
-  return raw
-    .replace(/\s*[-–—:]\s*\d+\s*(?:pc|pcs|nos|no|g|gm|gms|ml|cup|cups|plate|plates|bowl|bowls)?$/i, "")
-    .replace(/\s*\(\s*\d+\s*(?:pc|pcs|nos|no|g|gm|gms|ml|cup|cups|plate|plates|bowl|bowls)?\s*\)$/i, "")
-    .replace(/\s+\d+\s*(?:pc|pcs|nos|no|g|gm|gms|ml)\s*$/i, "")
-    .replace(/^\s*[-*•]\s*/, "")
-    .trim();
+const EXT_TO_MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+function resolveMenuFileMime(file: File): string {
+  if (file.type) return file.type;
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  return EXT_TO_MIME[ext] || "";
 }
 
-const compressMenuImage = (file: File): Promise<{ preview: string; base64: string; mimeType: string }> => {
+const compressMenuImage = (file: File, fallbackMime: string): Promise<{ preview: string; base64: string; mimeType: string }> => {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
       const maxDim = 1280;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const scale = Math.min(1, maxDim / Math.max(1, img.width, img.height));
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(img.width * scale));
       canvas.height = Math.max(1, Math.round(img.height * scale));
@@ -52,7 +61,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
         const reader = new FileReader();
         reader.onload = ev => {
           const url = (ev.target?.result as string) || "";
-          resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type || "image/jpeg" });
+          resolve({ preview: url, base64: url.split(",")[1] || "", mimeType: fallbackMime || "image/jpeg" });
         };
         reader.onerror = reject;
         reader.readAsDataURL(file);
@@ -63,7 +72,7 @@ const compressMenuImage = (file: File): Promise<{ preview: string; base64: strin
       const reader = new FileReader();
       reader.onload = ev => {
         const url = (ev.target?.result as string) || "";
-        resolve({ preview: url, base64: url.split(",")[1], mimeType: file.type || "image/jpeg" });
+        resolve({ preview: url, base64: url.split(",")[1] || "", mimeType: fallbackMime || "image/jpeg" });
       };
       reader.onerror = reject;
       reader.readAsDataURL(file);
@@ -77,6 +86,7 @@ export default function MenuUpload() {
   const navigate = useNavigate();
 
   const [files, setFiles] = useState<FileItem[]>([]);
+  const [compressingCount, setCompressingCount] = useState(0);
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractedMenu, setExtractedMenu] = useState<MealPlan[] | null>(null);
   const [selectedDayIndex, setSelectedDayIndex] = useState<number | "all">(0);
@@ -100,31 +110,49 @@ export default function MenuUpload() {
     }
 
     incoming.slice(0, availableSlots).forEach(async file => {
-      const isPdf = file.type === "application/pdf";
-      const isImage = file.type.startsWith("image/");
+      const mimeType = resolveMenuFileMime(file);
+      const isPdf = mimeType === "application/pdf";
+      const isImage = mimeType.startsWith("image/");
       if (!isPdf && !isImage) {
         setError("Only image files and PDFs are supported.");
         return;
       }
 
       if (isPdf) {
+        if (file.size > 4.5 * 1024 * 1024) {
+          setError(`"${file.name}" exceeds the 4.5 MB PDF limit. Try a smaller PDF or screenshots.`);
+          return;
+        }
+        setCompressingCount(c => c + 1);
         const reader = new FileReader();
         reader.onload = (ev) => {
-          const dataUrl = ev.target?.result as string;
-          const base64 = dataUrl.split(",")[1];
-          setFiles(prev => [...prev, {
-            preview: "",
-            base64,
-            mimeType: file.type,
-            name: file.name,
-            isPdf: true,
-          }]);
+          const dataUrl = (ev.target?.result as string) || "";
+          const base64 = dataUrl.split(",")[1] || "";
+          if (!base64) {
+            setError(`Could not read "${file.name}".`);
+          } else {
+            setFiles(prev => [...prev, {
+              id: createClientId(),
+              preview: "",
+              base64,
+              mimeType: "application/pdf",
+              name: file.name,
+              isPdf: true,
+            }]);
+          }
+          setCompressingCount(c => Math.max(0, c - 1));
+        };
+        reader.onerror = () => {
+          setError(`Failed reading "${file.name}".`);
+          setCompressingCount(c => Math.max(0, c - 1));
         };
         reader.readAsDataURL(file);
       } else {
+        setCompressingCount(c => c + 1);
         try {
-          const compressed = await compressMenuImage(file);
+          const compressed = await compressMenuImage(file, mimeType);
           setFiles(prev => [...prev, {
+            id: createClientId(),
             preview: compressed.preview,
             base64: compressed.base64,
             mimeType: compressed.mimeType,
@@ -133,6 +161,8 @@ export default function MenuUpload() {
           }]);
         } catch {
           setError("Could not read selected image file.");
+        } finally {
+          setCompressingCount(c => Math.max(0, c - 1));
         }
       }
     });
@@ -140,12 +170,12 @@ export default function MenuUpload() {
     e.target.value = "";
   };
 
-  const removeFile = (index: number) => {
-    setFiles(prev => prev.filter((_, i) => i !== index));
+  const removeFile = (id: string) => {
+    setFiles(prev => prev.filter(f => f.id !== id));
   };
 
   const processMenu = async () => {
-    if (files.length === 0) return;
+    if (files.length === 0 || compressingCount > 0 || isExtracting) return;
     setIsExtracting(true);
     setError("");
 
@@ -153,7 +183,7 @@ export default function MenuUpload() {
       const data = await extractWeeklyMenuAI(
         files.map(f => ({ base64: f.base64, mimeType: f.mimeType }))
       );
-      if (data.menu && Array.isArray(data.menu)) {
+      if (data.menu && Array.isArray(data.menu) && data.menu.length > 0) {
         // Run cleaning rule to eliminate any "-1pc" or portion string from food titles
         const cleaned: MealPlan[] = data.menu.map((d: MealPlan) => ({
           day: d.day || "Unknown",
@@ -164,7 +194,7 @@ export default function MenuUpload() {
         setExtractedMenu(cleaned);
         setSelectedDayIndex(0);
       } else {
-        throw new Error("Could not parse menu data properly.");
+        throw new Error("Could not detect any menu schedule in those files. Please try clearer photos.");
       }
     } catch (err: any) {
       const details = Array.isArray(err?.details)
@@ -254,8 +284,9 @@ export default function MenuUpload() {
           {/* Header Action Button (Single primary confirm remains in bottom bar to avoid clutter) */}
           <button
             type="button"
+            disabled={isExtracting}
             onClick={() => setExtractedMenu(null)}
-            className="text-white/60 hover:text-white bg-white/[0.03] hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-4 h-9 border border-white/[0.08] transition-all self-start sm:self-auto shrink-0 cursor-pointer"
+            className="text-white/60 hover:text-white bg-white/[0.03] hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-4 h-9 border border-white/[0.08] transition-all self-start sm:self-auto shrink-0 cursor-pointer disabled:opacity-40"
           >
             Start Over
           </button>
@@ -363,8 +394,9 @@ export default function MenuUpload() {
           <div className="flex items-center gap-3 w-full sm:w-auto justify-end shrink-0">
             <Button
               variant="ghost"
+              disabled={isExtracting}
               onClick={() => setExtractedMenu(null)}
-              className="flex-1 sm:flex-none text-white/60 hover:text-white hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-5 h-11 border border-white/[0.08] transition-all"
+              className="flex-1 sm:flex-none text-white/60 hover:text-white hover:bg-white/[0.06] text-xs uppercase tracking-wider font-bold rounded-full px-5 h-11 border border-white/[0.08] transition-all disabled:opacity-40"
             >
               Start Over
             </Button>
@@ -406,7 +438,7 @@ export default function MenuUpload() {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         {files.map((file, i) => (
-          <div key={i} className="relative aspect-[3/4] rounded-2xl overflow-hidden group bg-white/[0.03] border border-white/[0.08] flex items-center justify-center p-2">
+          <div key={file.id} className="relative aspect-[3/4] rounded-2xl overflow-hidden group bg-white/[0.03] border border-white/[0.08] flex items-center justify-center p-2">
             {file.isPdf ? (
               <div className="flex flex-col items-center justify-center gap-2 p-3 text-center w-full min-w-0 overflow-hidden">
                 <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/60">
@@ -423,7 +455,9 @@ export default function MenuUpload() {
               <img src={file.preview} alt={`Menu page ${i + 1}`} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity rounded-xl" />
             )}
             <button
-              onClick={() => removeFile(i)}
+              type="button"
+              onClick={() => removeFile(file.id)}
+              aria-label={`Remove ${file.name}`}
               className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 backdrop-blur text-white flex items-center justify-center hover:bg-rose-500 transition-colors shadow-md"
             >
               <X className="w-3.5 h-3.5" />
@@ -455,10 +489,12 @@ export default function MenuUpload() {
       <div className="flex justify-end pt-4 border-t border-white/[0.06]">
         <Button
           onClick={processMenu}
-          disabled={files.length === 0 || isExtracting}
+          disabled={files.length === 0 || isExtracting || compressingCount > 0}
           className="w-full sm:w-auto bg-white text-black font-bold h-12 px-8 rounded-full hover:bg-neutral-200 active:scale-[0.99] transition-all text-xs uppercase tracking-wider shadow-lg disabled:opacity-40"
         >
-          {isExtracting ? (
+          {compressingCount > 0 ? (
+            <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Preparing files...</>
+          ) : isExtracting ? (
             <><Loader2 className="w-4 h-4 animate-spin mr-2" /> Extracting weekly menu...</>
           ) : (
             <>Extract Weekly Menu <ChevronRight className="w-4 h-4 ml-2" /></>

@@ -33,7 +33,7 @@ export function ChatMessageList({
               Upload a plate photo or ask me anything about your nutritional targets.
             </span>
           </h2>
-          <div className="flex gap-2 overflow-x-auto sm:flex-wrap pb-1 -mx-2 px-2 sm:mx-0 sm:px-0">
+          <div className="flex gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-1 -mx-2 px-2 sm:mx-0 sm:px-0">
             {suggestions.map((s, i) => (
               <button
                 key={i}
@@ -67,7 +67,7 @@ export function ChatMessageList({
               )}
             </div>
             <div
-              className={`p-4 rounded-3xl space-y-2 ${
+              className={`min-w-0 p-4 rounded-3xl space-y-2 ${
                 m.role === "user"
                   ? "bg-white/[0.08] border border-white/[0.1] text-white rounded-br-md"
                   : "bg-[#121418] border border-white/[0.06] text-white/90 rounded-bl-md shadow-sm"
@@ -189,7 +189,7 @@ export function ChatMessageList({
           </div>
         </div>
       )}
-      <div ref={endRef} className="h-32 lg:h-16 shrink-0" />
+      <div ref={endRef} className="h-2 shrink-0" />
     </div>
   );
 }

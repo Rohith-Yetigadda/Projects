@@ -4,11 +4,22 @@ import type { PantryItem, StockStatus } from "../types/pantry.js";
  * Pure, unit-aware stock status evaluator shared across UI, deduction engine, and API handlers.
  */
 export function getStockStatus(item: PantryItem): StockStatus {
-  const qty = Number(item.quantity) || 0;
+  const rawQty = Number(item.quantity);
+  const qty = Number.isFinite(rawQty) ? rawQty : 0;
   if (qty <= 0) return "depleted";
 
   const unit = (item.unit || "").toLowerCase().trim();
   const category = (item.category || "").toLowerCase().trim();
+
+  const hasExplicitThreshold =
+    item.lowStockThreshold !== undefined &&
+    item.lowStockThreshold !== null &&
+    Number.isFinite(Number(item.lowStockThreshold));
+
+  if (hasExplicitThreshold) {
+    const threshold = Number(item.lowStockThreshold);
+    return threshold > 0 && qty <= threshold ? "low_stock" : "in_stock";
+  }
 
   const isContainer = [
     "jar",
@@ -28,17 +39,11 @@ export function getStockStatus(item: PantryItem): StockStatus {
   ].includes(unit);
 
   if (isContainer) {
-    if (item.lowStockThreshold !== undefined && item.lowStockThreshold < 1) {
-      return qty <= item.lowStockThreshold ? "low_stock" : "in_stock";
-    }
-    return qty <= 0.2 ? "low_stock" : "in_stock";
-  }
-
-  if (item.lowStockThreshold && item.lowStockThreshold > 0) {
-    return qty <= item.lowStockThreshold ? "low_stock" : "in_stock";
+    return Math.round(qty * 1000) / 1000 <= 0.2 ? "low_stock" : "in_stock";
   }
 
   if (category === "spreads") {
+    if (unit === "kg") return Math.round(qty * 1000) / 1000 <= 0.05 ? "low_stock" : "in_stock";
     if (unit === "g") return qty <= 50 ? "low_stock" : "in_stock";
     if (unit === "tbsp") return qty <= 2 ? "low_stock" : "in_stock";
     return qty <= 1 ? "low_stock" : "in_stock";
@@ -46,12 +51,12 @@ export function getStockStatus(item: PantryItem): StockStatus {
 
   if (category === "spices") {
     if (unit === "g") return qty <= 15 ? "low_stock" : "in_stock";
-    if (unit === "kg") return qty <= 0.015 ? "low_stock" : "in_stock";
+    if (unit === "kg") return Math.round(qty * 1000) / 1000 <= 0.015 ? "low_stock" : "in_stock";
     return qty <= 1 ? "low_stock" : "in_stock";
   }
 
   if (unit === "g") return qty <= 50 ? "low_stock" : "in_stock";
-  if (unit === "kg" || unit === "l") return qty < 0.2 ? "low_stock" : "in_stock";
+  if (unit === "kg" || unit === "l") return Math.round(qty * 1000) / 1000 < 0.2 ? "low_stock" : "in_stock";
   if (unit === "ml") return qty <= 100 ? "low_stock" : "in_stock";
 
   if (["scoop", "scoops", "serving", "servings", "slice", "slices"].includes(unit)) {

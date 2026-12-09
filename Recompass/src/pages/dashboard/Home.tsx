@@ -1,10 +1,10 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { Compass, ArrowRight, Sparkles, ChefHat, Check, Zap, Coffee, Sun, Moon } from "lucide-react";
 import { getCachedData } from "@/lib/dataCache";
 import { getLocalDateStr, getCurrentUpcomingMeal } from "@/lib/dateUtils";
-import { cleanFoodName } from "@/lib/portionClassifier";
+import { cleanFoodName, sanitizeMacros } from "@/lib/portionClassifier";
 import { getDailyGuidanceAI, getDailyLog, saveDailyLog } from "@/services/logService";
 import { getWeeklyMealForDay } from "@/services/menuService";
 import { getPantryItems } from "@/services/pantryService";
@@ -42,8 +42,9 @@ export default function Home() {
   const firstName = userProfile?.name?.split(" ")[0] || "User";
   const targets = useMemo(() => calcTargets(userProfile), [userProfile]);
 
-  const today = getLocalDateStr();
-  const dayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
+  const now = new Date();
+  const today = getLocalDateStr(now);
+  const dayName = now.toLocaleDateString("en-US", { weekday: "long" });
 
   const cachedLog = !isDemoModeActive() ? getCachedData<DayLog>("daily_log_" + today) : null;
   const cachedMenu = !isDemoModeActive() ? getCachedData<MealPlan>("weekly_menu_" + dayName) : null;
@@ -61,10 +62,14 @@ export default function Home() {
   const [loadingGuidance, setLoadingGuidance] = useState(false);
   const [loggingCombo, setLoggingCombo] = useState(false);
   const [comboLogged, setComboLogged] = useState(false);
+  const [comboError, setComboError] = useState("");
+  const loggingComboRef = useRef(false);
+  const skipNextGuidanceFetchRef = useRef(false);
 
-  const currentMeal = getCurrentUpcomingMeal();
-  const hour = new Date().getHours();
+  const currentMeal = getCurrentUpcomingMeal(now);
+  const hour = now.getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const headerDateLabel = now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 
   useEffect(() => {
     if (!currentUser) return;
@@ -156,22 +161,29 @@ export default function Home() {
     { key: "fats",     label: "Fats",     color: APPLE_FITNESS_MACRO_PALETTES.fats.gradientStart,     current: Math.round(logged.fats),     target: targets.fats,     unit: "g", unitShort: "g" },
   ];
 
+  const pantryKey = useMemo(() => pantrySummary.slice(0, 20).join("|"), [pantrySummary]);
+
   // Dynamic Compass AI Guidance Ingestion
   useEffect(() => {
     if (!currentUser || loading) return;
-    const cacheKey = `compass_guidance_${today}_${currentMeal}_${logged.calories}_${userProfile?.diet || "any"}_${userProfile?.goal || "maintain"}_${currentMealItems.length}_${pantrySummary.length}_${JSON.stringify(targets)}`;
+    if (skipNextGuidanceFetchRef.current) {
+      skipNextGuidanceFetchRef.current = false;
+      return;
+    }
+
+    const cacheKey = `compass_guidance_${today}_${currentMeal}_${Math.round(logged.calories)}_${userProfile?.diet || "any"}_${userProfile?.goal || "maintain"}_${currentMealItems.length}_${pantryKey.length}_${targets.calories}_${targets.protein}`;
     let isMounted = true;
 
     Promise.resolve().then(() => {
       if (!isMounted) return;
-      const cached = sessionStorage.getItem(cacheKey);
-      if (cached) {
-        try {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
           setGuidance(JSON.parse(cached));
           return;
-        } catch {
-          // ignore invalid cached guidance
         }
+      } catch {
+        // ignore invalid cached guidance or disabled storage
       }
 
       if (currentMealItems.length === 0) {
@@ -220,25 +232,31 @@ export default function Home() {
     });
 
     return () => { isMounted = false; };
-  }, [currentUser, today, currentMeal, currentMealItems, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantrySummary, remaining, targets]);
+  }, [currentUser, today, currentMeal, currentMealItems, logged.calories, loading, userProfile?.goal, userProfile?.diet, pantryKey, pantrySummary, remaining, targets.calories, targets.protein]);
 
   // Quick 1-tap combo log
   const handleLogSuggestedCombo = async () => {
     if (!currentUser || !guidance?.suggestedCombo || guidance.suggestedCombo.length === 0) return;
+    if (loggingComboRef.current) return;
+    loggingComboRef.current = true;
+    setComboError("");
     setLoggingCombo(true);
     try {
       const newEntries: MacroEntry[] = guidance.suggestedCombo.map(item => ({
-        id: Date.now().toString() + Math.random(),
-        name: item.name.toUpperCase(),
+        id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
+        name: String(item.name || "MEAL").trim().toUpperCase(),
         quantity: item.quantity || "1 serving",
-        calories: Number(item.calories) || 0,
-        protein: Number(item.protein) || 0,
-        carbs: Number(item.carbs) || 0,
-        fats: Number(item.fats) || 0,
+        ...sanitizeMacros({
+          calories: Number(item.calories) || 0,
+          protein: Number(item.protein) || 0,
+          carbs: Number(item.carbs) || 0,
+          fats: Number(item.fats) || 0,
+        }),
         loggedAt: new Date().toISOString()
       }));
 
-      const updatedMeal = [...(todayLog[currentMeal] || []), ...newEntries];
+      const updatedMeal = [...(todayLog[currentMeal] || []), ...newEntries].slice(-100);
+      skipNextGuidanceFetchRef.current = true;
       const saved = await saveDailyLog(currentUser.uid, today, {
         ...todayLog,
         breakfast: todayLog.breakfast || [],
@@ -251,8 +269,11 @@ export default function Home() {
       setComboLogged(true);
       setTimeout(() => setComboLogged(false), 3000);
     } catch (err) {
+      skipNextGuidanceFetchRef.current = false;
       console.error("Failed to log combo:", err);
+      setComboError("Couldn't save meal log. Please retry.");
     } finally {
+      loggingComboRef.current = false;
       setLoggingCombo(false);
     }
   };
@@ -279,7 +300,7 @@ export default function Home() {
           {greeting}, {firstName}.
         </h1>
         <p className="text-xs sm:text-sm font-normal text-white/45">
-          {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}
+          {headerDateLabel}
         </p>
       </header>
 
@@ -309,6 +330,9 @@ export default function Home() {
                   guidance?.advice || "Checking today's meal schedule..."
                 )}
               </p>
+              {comboError && (
+                <p className="text-[11px] font-semibold text-rose-400 mt-1.5">{comboError}</p>
+              )}
             </div>
           </div>
 

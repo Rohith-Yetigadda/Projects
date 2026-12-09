@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { updateUserProfile } from "@/services/profileService";
 import { signOutFirebaseUser } from "@/services/authService";
 import { useNavigate } from "react-router-dom";
-import { User, Target, Activity, LogOut, Check, Loader2, Sparkles, PieChart, Flame, Wallet, RotateCcw, Utensils } from "lucide-react";
+import { User, Target, Activity, LogOut, Check, Loader2, Sparkles, PieChart, Flame, RotateCcw, Utensils } from "lucide-react";
 import { calculateMacroTargets } from "@/lib/nutritionCalculator";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
@@ -19,7 +19,6 @@ function toProfileFormState(userProfile: Record<string, any> | null) {
     diet: userProfile?.diet || "eggetarian",
     cookingSkill: userProfile?.cookingSkill || "basic",
     goal: userProfile?.goal || "maintain",
-    budget: userProfile?.budget || "3000",
     customTargetsEnabled: userProfile?.targetOverrides?.enabled === true || String(userProfile?.targetOverrides?.enabled) === "true",
     customCalories: userProfile?.targetOverrides?.calories ? String(userProfile.targetOverrides.calories) : "",
     customProtein: userProfile?.targetOverrides?.protein ? String(userProfile.targetOverrides.protein) : "",
@@ -29,10 +28,16 @@ function toProfileFormState(userProfile: Record<string, any> | null) {
 }
 
 export default function Profile() {
-  const { userProfile } = useAuth();
+  const { currentUser } = useAuth();
   const [activeTab, setActiveTab] = useState<"vitals" | "targets">("vitals");
   const [saveSuccess, setSaveSuccess] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
 
   const triggerSaveSuccess = () => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -40,10 +45,9 @@ export default function Profile() {
     saveTimerRef.current = setTimeout(() => setSaveSuccess(false), 3000);
   };
 
-  const profileKey = userProfile ? JSON.stringify(userProfile) : "empty";
   return (
     <ProfileContent
-      key={profileKey}
+      key={currentUser?.uid || "empty"}
       activeTab={activeTab}
       setActiveTab={setActiveTab}
       saveSuccess={saveSuccess}
@@ -93,10 +97,23 @@ function ProfileContent({
   const autoFats = macroCalc.fats;
 
   // Active target calculation for energy distribution
-  const activeCalories = data.customTargetsEnabled ? (parseInt(data.customCalories) || autoCalories) : autoCalories;
-  const activeProtein = data.customTargetsEnabled ? (parseInt(data.customProtein) || autoProtein) : autoProtein;
-  const activeCarbs = data.customTargetsEnabled ? (parseInt(data.customCarbs) || autoCarbs) : autoCarbs;
-  const activeFats = data.customTargetsEnabled ? (parseInt(data.customFats) || autoFats) : autoFats;
+  const parseOverrideVal = (raw: string, fallback: number, min: number, max: number) => {
+    const n = Number(raw);
+    if (!raw.trim() || !Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  const activeCalories = data.customTargetsEnabled
+    ? parseOverrideVal(data.customCalories, autoCalories, 800, 20_000)
+    : autoCalories;
+  const activeProtein = data.customTargetsEnabled
+    ? parseOverrideVal(data.customProtein, autoProtein, 30, 2_000)
+    : autoProtein;
+  const activeCarbs = data.customTargetsEnabled
+    ? parseOverrideVal(data.customCarbs, autoCarbs, 20, 3_000)
+    : autoCarbs;
+  const activeFats = data.customTargetsEnabled
+    ? parseOverrideVal(data.customFats, autoFats, 15, 1_000)
+    : autoFats;
 
   const proteinCal = activeProtein * 4;
   const carbsCal = activeCarbs * 4;
@@ -118,27 +135,28 @@ function ProfileContent({
   };
 
   const handleSave = async () => {
-    if (!currentUser) return;
+    if (!currentUser || saving) return;
     setValidationError("");
 
-    const ageNum = parseInt(data.age, 10);
-    const weightNum = parseFloat(data.weight);
-    const heightNum = parseFloat(data.height);
-    const bfNum = data.bodyFat.trim() !== "" ? parseFloat(data.bodyFat) : null;
+    const ageRaw = Number(data.age);
+    const ageNum = Number.isFinite(ageRaw) ? Math.round(ageRaw) : NaN;
+    const weightNum = Number(data.weight);
+    const heightNum = Number(data.height);
+    const bfNum = data.bodyFat.trim() !== "" ? Number(data.bodyFat) : null;
 
-    if (isNaN(ageNum) || ageNum < 13 || ageNum > 90) {
+    if (!Number.isFinite(ageNum) || ageNum < 13 || ageNum > 90) {
       setValidationError("Please enter a valid age between 13 and 90 years.");
       return;
     }
-    if (isNaN(weightNum) || weightNum < 30 || weightNum > 220) {
+    if (!Number.isFinite(weightNum) || weightNum < 30 || weightNum > 220) {
       setValidationError("Please enter a valid weight between 30 and 220 kg.");
       return;
     }
-    if (isNaN(heightNum) || heightNum < 120 || heightNum > 230) {
+    if (!Number.isFinite(heightNum) || heightNum < 120 || heightNum > 230) {
       setValidationError("Please enter a valid height between 120 and 230 cm.");
       return;
     }
-    if (bfNum !== null && (isNaN(bfNum) || bfNum < 5 || bfNum > 55)) {
+    if (bfNum !== null && (!Number.isFinite(bfNum) || bfNum < 5 || bfNum > 55)) {
       setValidationError("Optional Body Fat % must be between 5% and 55%.");
       return;
     }
@@ -147,32 +165,27 @@ function ProfileContent({
     onResetSaveSuccess();
     try {
       const updates = {
-        name: data.name.trim() || "Student",
+        name: data.name.trim().slice(0, 120) || "Student",
         age: ageNum,
-        weight: weightNum,
-        height: heightNum,
+        weight: Math.round(weightNum * 10) / 10,
+        height: Math.round(heightNum * 10) / 10,
         gender: data.gender || "male",
         activity: data.activity || "moderate",
-        bodyFat: bfNum,
+        bodyFat: bfNum !== null ? Math.round(bfNum * 10) / 10 : null,
         diet: data.diet || "eggetarian",
         cookingSkill: data.cookingSkill || "basic",
         goal: data.goal,
-        budget: data.budget,
         targetOverrides: data.customTargetsEnabled
           ? {
               enabled: true,
-              calories: Math.max(800, parseInt(data.customCalories, 10) || autoCalories),
-              protein: Math.max(30, parseInt(data.customProtein, 10) || autoProtein),
-              carbs: Math.max(20, parseInt(data.customCarbs, 10) || autoCarbs),
-              fats: Math.max(15, parseInt(data.customFats, 10) || autoFats),
+              calories: parseOverrideVal(data.customCalories, autoCalories, 800, 20_000),
+              protein: parseOverrideVal(data.customProtein, autoProtein, 30, 2_000),
+              carbs: parseOverrideVal(data.customCarbs, autoCarbs, 20, 3_000),
+              fats: parseOverrideVal(data.customFats, autoFats, 15, 1_000),
             }
           : {
               enabled: false,
-              calories: autoCalories,
-              protein: autoProtein,
-              carbs: autoCarbs,
-              fats: autoFats,
-            }
+            },
       };
       await updateUserProfile(currentUser.uid, updates);
       onSaveSuccess();
@@ -213,9 +226,11 @@ function ProfileContent({
         </div>
 
         <button 
+          type="button"
           onClick={() => setShowSignOutConfirm(true)} 
           title="Sign out"
-          className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-rose-400 hover:border-rose-500/20 hover:bg-rose-500/10 transition-all shrink-0 cursor-pointer"
+          aria-label="Sign out"
+          className="w-10 h-10 rounded-xl sm:rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-rose-400 hover:border-rose-500/20 hover:bg-rose-500/10 transition-all shrink-0 cursor-pointer"
         >
           <LogOut className="w-4 h-4" />
         </button>
@@ -223,30 +238,34 @@ function ProfileContent({
 
       
       {/* High-Density Segmented Tab Switcher (Reduces Mobile Scrolling by 50%) */}
-      <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#121418] border border-white/[0.06] gap-1">
+      <div role="tablist" aria-label="Profile settings sections" className="grid grid-cols-2 p-1 rounded-2xl bg-[#121418] border border-white/[0.06] gap-1">
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === "vitals"}
           onClick={() => setActiveTab("vitals")}
-          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeTab === "vitals"
               ? "bg-white text-black shadow-md font-extrabold"
               : "text-white/60 hover:text-white"
           }`}
         >
           <User className="w-3.5 h-3.5" />
-          <span>Biometrics & Goal</span>
+          <span>Biometrics &amp; Goal</span>
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === "targets"}
           onClick={() => setActiveTab("targets")}
-          className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
             activeTab === "targets"
               ? "bg-white text-black shadow-md font-extrabold"
               : "text-white/60 hover:text-white"
           }`}
         >
           <Activity className="w-3.5 h-3.5" />
-          <span>Targets & Budget</span>
+          <span>Metabolic Targets</span>
         </button>
       </div>
 
@@ -508,8 +527,8 @@ function ProfileContent({
           <div className="space-y-5 animate-in fade-in duration-300">
             {/* Nutrition Targets */}
         <section className="rounded-2xl sm:rounded-3xl bg-[#121418] border border-white/[0.06] p-4 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-white/[0.06] pb-3.5">
-            <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/[0.06] pb-3.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-7 h-7 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-400">
                 <Activity className="w-3.5 h-3.5" />
               </div>
@@ -679,52 +698,6 @@ function ProfileContent({
                 <p className="text-xs font-bold text-white mt-0.5">{fatsPct}% <span className="text-[10px] text-white/40 font-normal">({activeFats}g)</span></p>
               </div>
             </div>
-          </div>
-        </section>
-            {/* Monthly Grocery Budget - High-Density 2x2 Grid on Mobile */}
-        <section className="rounded-2xl sm:rounded-3xl bg-[#121418] border border-white/[0.06] p-4 sm:p-6 space-y-4">
-          <div className="flex items-center gap-2.5 border-b border-white/[0.06] pb-3.5">
-            <div className="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-              <Wallet className="w-3.5 h-3.5" />
-            </div>
-            <div>
-              <h2 className="text-xs sm:text-sm font-bold text-white tracking-tight">Monthly Grocery & Food Budget</h2>
-              <p className="text-[10px] sm:text-[11px] text-white/40">Used for groceries restocking, protein staples, and meal recommendations</p>
-            </div>
-          </div>
-          
-          <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
-            {[
-              { id: "1500", label: "₹1,500 / mo", desc: "Eggs, bananas, bread & milk" },
-              { id: "3000", label: "₹3,000 / mo", desc: "Eggs, curd, oats, PB & sattu" },
-              { id: "5000", label: "₹5,000 / mo", desc: "Whey, eggs, oats & staples" },
-              { id: "8000", label: "₹8,000+ / mo", desc: "Isolate whey, creatine & full stack" }
-            ].map(b => {
-              const isSelected = data.budget === b.id;
-              return (
-                <button 
-                  key={b.id} 
-                  type="button"
-                  onClick={() => setData({...data, budget: b.id})}
-                  className={`p-2.5 sm:p-3 rounded-xl sm:rounded-2xl text-left border transition-all flex flex-col justify-between cursor-pointer ${
-                    isSelected 
-                      ? "bg-white text-black border-white shadow-sm" 
-                      : "bg-white/[0.02] border-white/[0.06] text-white/70 hover:border-white/20 hover:text-white"
-                  }`}
-                >
-                  <div>
-                    <p className="text-xs font-bold leading-tight">{b.label}</p>
-                    <p className={`text-[10px] mt-1 leading-snug ${isSelected ? "text-neutral-700 font-medium" : "text-white/40"}`}>{b.desc}</p>
-                  </div>
-                  {isSelected && (
-                    <div className="flex items-center gap-1 text-[9px] font-bold text-black mt-1.5">
-                      <Check className="w-3 h-3 stroke-[3]" />
-                      <span>Active</span>
-                    </div>
-                  )}
-                </button>
-              );
-            })}
           </div>
         </section>
           </div>

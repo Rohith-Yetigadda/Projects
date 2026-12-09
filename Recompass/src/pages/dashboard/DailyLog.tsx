@@ -148,14 +148,14 @@ export default function DailyLog() {
   const selectedDateObj = useMemo(() => parseLocalDateStr(selectedDate), [selectedDate]);
 
   useEffect(() => {
-    if (mealParam && ["breakfast", "lunch", "dinner", "snacks"].includes(mealParam)) {
+    if (!loading && mealParam && ["breakfast", "lunch", "dinner", "snacks"].includes(mealParam)) {
       const timer = setTimeout(() => {
         document.getElementById(mealParam)?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 150);
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [mealParam]);
+  }, [loading, mealParam]);
 
   useEffect(() => {
     if (!loading && hash) {
@@ -216,8 +216,6 @@ export default function DailyLog() {
     ],
     [totals, targets]
   );
-
-  const caloriesRemaining = targets.calories - totals.calories;
 
   if (loading) {
     return (
@@ -441,20 +439,20 @@ export default function DailyLog() {
                   Active Energy Logged
                 </p>
               </div>
-              <span
-                className={`text-xs font-bold font-mono px-2.5 py-1 rounded-full ${
-                  caloriesRemaining < 0
-                    ? "bg-rose-500/15 text-rose-400 border border-rose-500/25"
-                    : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
-                }`}
-              >
-                {caloriesRemaining < 0
-                  ? `+${Math.abs(Math.round(caloriesRemaining))} over`
-                  : `${Math.round(caloriesRemaining)} left`}
-              </span>
+                <span
+                  className={`text-xs font-bold font-mono px-2.5 py-1 rounded-full ${
+                    Math.round(totals.calories) - Math.round(targets.calories) > 0
+                      ? "bg-rose-500/15 text-rose-400 border border-rose-500/25"
+                      : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/25"
+                  }`}
+                >
+                  {Math.round(totals.calories) - Math.round(targets.calories) > 0
+                    ? `+${Math.round(totals.calories) - Math.round(targets.calories)} over`
+                    : `${Math.max(0, Math.round(targets.calories) - Math.round(totals.calories))} left`}
+                </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
               {[
                 { key: "protein", label: "Protein", current: totals.protein, target: targets.protein, color: "text-orange-400", bar: "bg-orange-400" },
                 { key: "carbs", label: "Carbs", current: totals.carbs, target: targets.carbs, color: "text-sky-400", bar: "bg-sky-400" },
@@ -462,10 +460,10 @@ export default function DailyLog() {
               ].map(m => {
                 const cue = getMacroStatusCue(m.key, m.current, m.target);
                 return (
-                  <div key={m.label} className="bg-white/[0.02] border border-white/[0.04] rounded-2xl p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-white/40 uppercase tracking-wider font-bold text-[9px]">{m.label}</span>
-                      <span className={`text-[9px] font-mono font-bold flex items-center gap-0.5 px-1.5 py-0.5 rounded-md ${cue.colorClasses}`}>
+                  <div key={m.label} className="bg-white/[0.02] border border-white/[0.04] rounded-2xl p-2 sm:p-2.5 space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="text-white/40 uppercase tracking-wider font-bold text-[9px] truncate">{m.label}</span>
+                      <span className={`text-[9px] font-mono font-bold inline-flex items-center gap-0.5 px-1 sm:px-1.5 py-0.5 rounded-md shrink-0 ${cue.colorClasses}`}>
                         <span>{cue.arrow}</span>
                         <span>{cue.pct}%</span>
                       </span>

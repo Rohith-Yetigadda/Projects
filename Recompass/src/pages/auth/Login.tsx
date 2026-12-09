@@ -15,10 +15,10 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
-  const { currentUser, userProfile, enterDemoMode } = useAuth();
+  const { currentUser, userProfile, isDemo, enterDemoMode } = useAuth();
 
-  // If already logged in, redirect to app or onboarding
-  if (currentUser) {
+  // If already logged in with a real account, redirect to app or onboarding
+  if (currentUser && !isDemo) {
     if (!userProfile?.onboardingComplete) {
       return <Navigate to="/onboarding" replace />;
     }
@@ -168,10 +168,11 @@ export default function Login() {
           {/* Form */}
           <form onSubmit={handleLogin} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+              <label htmlFor="login-email" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                 Email Address
               </label>
               <input
+                id="login-email"
                 type="email"
                 required
                 value={email}
@@ -183,7 +184,7 @@ export default function Login() {
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
+                <label htmlFor="login-password" className="text-[11px] font-semibold text-white/70 block uppercase tracking-wider">
                   Password
                 </label>
                 <button
@@ -197,6 +198,7 @@ export default function Login() {
               </div>
               <div className="relative">
                 <input
+                  id="login-password"
                   type={showPassword ? "text" : "password"}
                   required
                   value={password}
@@ -207,7 +209,8 @@ export default function Login() {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white transition-colors"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-white/40 hover:text-white transition-colors"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>

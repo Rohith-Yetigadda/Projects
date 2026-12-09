@@ -337,4 +337,90 @@ describe("POST /api/compass", () => {
     expect(res.body.error).toMatch(/AI_API_KEY|service account/i);
     expect(calls).toBe(1);
   });
+
+  it("preserves explicit 0 macros on UPDATE_MEAL, removes single historical/staple items cleanly, and merges metric pantry units", async () => {
+    const store = new Map<string, Record<string, any>>();
+    store.set("logs/2026-12-07", {
+      date: "2026-12-07",
+      breakfast: [
+        { id: "m_coffee", name: "AMERICANO", quantity: "1 cup", calories: 5, protein: 0, carbs: 1, fats: 0 },
+      ],
+      lunch: [
+        { id: "m_dal", name: "DAL TADKA", quantity: "1 ladle", calories: 140, protein: 7, carbs: 18, fats: 4 },
+        { id: "m_dal2", name: "DAL MAKHANI", quantity: "1 ladle", calories: 220, protein: 8, carbs: 22, fats: 10 },
+      ],
+      dinner: [],
+      snacks: [],
+    });
+    store.set("staples/current", {
+      items: [
+        { id: "st_1", name: "Protein Shake" },
+        { id: "st_2", name: "Oats Protein Bar" },
+      ],
+    });
+    store.set("pantry/current", {
+      items: [{ id: "p_oats", name: "Rolled Oats", category: "Grains", quantity: 500, unit: "g" }],
+    });
+
+    const mockDb: ServerDbAdapter = {
+      async getUserDoc(_ctx, subPath) {
+        return store.get(subPath) || null;
+      },
+      async setUserDoc(_ctx, subPath, data, options) {
+        const prev = options?.merge ? store.get(subPath) || {} : {};
+        store.set(subPath, { ...prev, ...data });
+      },
+      async getLatestMenu() {
+        return null;
+      },
+    };
+    __setServerDbAdapterForTests(mockDb);
+
+    __setGenAIClientFactoryForTests(() => ({
+      interactions: {
+        create: async () =>
+          ({
+            output_text: [
+              "Done!",
+              "```command",
+              '{"action":"UPDATE_MEAL","data":{"mealType":"breakfast","foodName":"AMERICANO","calories":0,"protein":0,"carbs":0,"fats":0}}',
+              "```",
+              "```command",
+              '{"action":"REMOVE_DATE_MEAL","data":{"date":"2026-12-07","mealType":"lunch","foodName":"Dal"}}',
+              "```",
+              "```command",
+              '{"action":"REMOVE_STAPLE","data":{"name":"Protein"}}',
+              "```",
+              "```command",
+              '{"action":"ADD_PANTRY","data":{"name":"Rolled Oats","quantity":1,"unit":"kg"}}',
+              "```",
+            ].join("\n"),
+          }) as any,
+      },
+      models: {
+        list: async function* () {},
+      },
+    }));
+
+    const res = createMockRes();
+    await handler(
+      {
+        method: "POST",
+        headers: { authorization: "Bearer valid-firebase-id-token", "x-forwarded-for": "10.3.0.99" },
+        body: { action: "chat", payload: { message: "Update americano and pantry", localDate: "2026-12-07" } },
+      },
+      res.res
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(store.get("logs/2026-12-07")?.breakfast?.[0]?.calories).toBe(0);
+    // Removing "Dal" removes only ONE item rather than wiping both Dal dishes
+    expect(store.get("logs/2026-12-07")?.lunch).toHaveLength(1);
+    // Removing "Protein" removes only ONE staple rather than wiping both
+    expect(store.get("staples/current")?.items).toHaveLength(1);
+    // Adding 1 kg Rolled Oats to 500 g converts cleanly to 1500 g
+    const oats = store.get("pantry/current")?.items?.find((p: any) => p.name === "Rolled Oats");
+    expect(oats?.quantity).toBe(1500);
+    expect(oats?.unit).toBe("g");
+  });
 });

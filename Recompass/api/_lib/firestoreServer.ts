@@ -13,6 +13,18 @@ type ServiceAccountCreds = {
 };
 
 let cachedAdminToken: { token: string; expiresAt: number } | null = null;
+let inflightAdminToken: Promise<string> | null = null;
+
+function encodeSubPath(subPath: string): string {
+  return subPath
+    .split("/")
+    .map(seg => encodeURIComponent(seg))
+    .join("/");
+}
+
+function isSafePropKey(key: string): boolean {
+  return key !== "__proto__" && key !== "constructor" && key !== "prototype";
+}
 
 function parseServiceAccount(): ServiceAccountCreds | null {
   const raw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
@@ -42,38 +54,53 @@ async function resolveBearerAuth(ctx: FirestoreRestContext): Promise<string> {
     return cachedAdminToken.token;
   }
 
-  const privateKey = await importPKCS8(sa.private_key, "RS256");
-  const nowSec = Math.floor(Date.now() / 1000);
-  const assertion = await new SignJWT({
-    scope: "https://www.googleapis.com/auth/datastore",
-  })
-    .setProtectedHeader({ alg: "RS256", typ: "JWT" })
-    .setIssuer(sa.client_email)
-    .setSubject(sa.client_email)
-    .setAudience("https://oauth2.googleapis.com/token")
-    .setIssuedAt(nowSec)
-    .setExpirationTime(nowSec + 3600)
-    .sign(privateKey);
-
-  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }),
-  });
-
-  if (!tokenRes.ok) {
-    throw new Error(`Service account token exchange failed (${tokenRes.status})`);
+  if (inflightAdminToken) {
+    return inflightAdminToken;
   }
 
-  const tokenData = (await tokenRes.json()) as { access_token: string; expires_in?: number };
-  cachedAdminToken = {
-    token: tokenData.access_token,
-    expiresAt: Date.now() + (Number(tokenData.expires_in || 3600) * 1000),
-  };
-  return cachedAdminToken.token;
+  inflightAdminToken = (async () => {
+    try {
+      const privateKey = await importPKCS8(sa.private_key, "RS256");
+      const nowSec = Math.floor(Date.now() / 1000);
+      const assertion = await new SignJWT({
+        scope: "https://www.googleapis.com/auth/datastore",
+      })
+        .setProtectedHeader({ alg: "RS256", typ: "JWT" })
+        .setIssuer(sa.client_email)
+        .setSubject(sa.client_email)
+        .setAudience("https://oauth2.googleapis.com/token")
+        .setIssuedAt(nowSec)
+        .setExpirationTime(nowSec + 3600)
+        .sign(privateKey);
+
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion,
+        }),
+      });
+
+      if (!tokenRes.ok) {
+        throw new Error(`Service account token exchange failed (${tokenRes.status})`);
+      }
+
+      const tokenData = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+      if (!tokenData?.access_token) {
+        throw new Error("Service account response missing access_token");
+      }
+      cachedAdminToken = {
+        token: tokenData.access_token,
+        expiresAt: Date.now() + Number(tokenData.expires_in || 3600) * 1000,
+      };
+      return cachedAdminToken.token;
+    } finally {
+      inflightAdminToken = null;
+    }
+  })();
+
+  return inflightAdminToken;
 }
 
 export function toFirestoreValue(val: any): Record<string, any> {
@@ -93,13 +120,13 @@ export function toFirestoreValue(val: any): Record<string, any> {
     };
   }
   if (typeof val === "object") {
-    const fields: Record<string, any> = {};
+    const fields: Record<string, any> = Object.create(null);
     for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) {
+      if (v !== undefined && isSafePropKey(k)) {
         fields[k] = toFirestoreValue(v);
       }
     }
-    return { mapValue: { fields } };
+    return { mapValue: { fields: { ...fields } } };
   }
   return { stringValue: String(val) };
 }
@@ -119,22 +146,26 @@ export function fromFirestoreValue(val: any): any {
   }
   if ("mapValue" in val) {
     const fields = val.mapValue?.fields || {};
-    const out: Record<string, any> = {};
+    const out: Record<string, any> = Object.create(null);
     for (const [k, v] of Object.entries(fields)) {
-      out[k] = fromFirestoreValue(v);
+      if (isSafePropKey(k)) {
+        out[k] = fromFirestoreValue(v);
+      }
     }
-    return out;
+    return { ...out };
   }
   return undefined;
 }
 
 export function fromFirestoreDoc(docJson: any): Record<string, any> {
   const fields = docJson?.fields || {};
-  const result: Record<string, any> = {};
+  const result: Record<string, any> = Object.create(null);
   for (const [k, v] of Object.entries(fields)) {
-    result[k] = fromFirestoreValue(v);
+    if (isSafePropKey(k)) {
+      result[k] = fromFirestoreValue(v);
+    }
   }
-  return result;
+  return { ...result };
 }
 
 export interface ServerDbAdapter {
@@ -159,7 +190,7 @@ export function __setServerDbAdapterForTests(adapter: ServerDbAdapter | null) {
 const defaultAdapter: ServerDbAdapter = {
   async getUserDoc(ctx, subPath) {
     const token = await resolveBearerAuth(ctx);
-    const url = `https://firestore.googleapis.com/v1/projects/${ctx.projectId}/databases/(default)/documents/users/${ctx.uid}/${subPath}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(ctx.projectId)}/databases/(default)/documents/users/${encodeURIComponent(ctx.uid)}/${encodeSubPath(subPath)}`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -173,8 +204,12 @@ const defaultAdapter: ServerDbAdapter = {
 
   async setUserDoc(ctx, subPath, data, options) {
     const token = await resolveBearerAuth(ctx);
-    const cleanEntries = Object.entries(data).filter(([, v]) => v !== undefined);
-    const fields: Record<string, any> = {};
+    const cleanEntries = Object.entries(data).filter(([k, v]) => v !== undefined && isSafePropKey(k));
+    if (options?.merge && cleanEntries.length === 0) {
+      return;
+    }
+
+    const fields: Record<string, any> = Object.create(null);
     for (const [k, v] of cleanEntries) {
       fields[k] = toFirestoreValue(v);
     }
@@ -182,12 +217,13 @@ const defaultAdapter: ServerDbAdapter = {
     const params = new URLSearchParams();
     if (options?.merge) {
       for (const [k] of cleanEntries) {
-        params.append("updateMask.fieldPaths", k);
+        const masked = /^[a-zA-Z0-9_]+$/.test(k) ? k : `\`${k.replace(/`/g, "\\`")}\``;
+        params.append("updateMask.fieldPaths", masked);
       }
     }
 
     const qs = params.toString();
-    const base = `https://firestore.googleapis.com/v1/projects/${ctx.projectId}/databases/(default)/documents/users/${ctx.uid}/${subPath}`;
+    const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(ctx.projectId)}/databases/(default)/documents/users/${encodeURIComponent(ctx.uid)}/${encodeSubPath(subPath)}`;
     const url = qs ? `${base}?${qs}` : base;
 
     const res = await fetch(url, {
@@ -196,7 +232,7 @@ const defaultAdapter: ServerDbAdapter = {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ fields }),
+      body: JSON.stringify({ fields: { ...fields } }),
     });
 
     if (!res.ok) {
@@ -207,7 +243,7 @@ const defaultAdapter: ServerDbAdapter = {
 
   async getLatestMenu(ctx) {
     const token = await resolveBearerAuth(ctx);
-    const url = `https://firestore.googleapis.com/v1/projects/${ctx.projectId}/databases/(default)/documents/users/${ctx.uid}:runQuery`;
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(ctx.projectId)}/databases/(default)/documents/users/${encodeURIComponent(ctx.uid)}:runQuery`;
     const res = await fetch(url, {
       method: "POST",
       headers: {
@@ -229,13 +265,21 @@ const defaultAdapter: ServerDbAdapter = {
     const rows = (await res.json()) as any[];
     const firstDoc = rows.find(r => r?.document)?.document;
     if (!firstDoc?.name) return null;
+    const rawName = String(firstDoc.name);
     const marker = `/users/${ctx.uid}/`;
-    const idx = String(firstDoc.name).indexOf(marker);
-    if (idx === -1) return null;
-    return {
-      subPath: String(firstDoc.name).slice(idx + marker.length),
-      data: fromFirestoreDoc(firstDoc),
-    };
+    const encodedMarker = `/users/${encodeURIComponent(ctx.uid)}/`;
+    const idx = rawName.indexOf(marker);
+    if (idx !== -1) {
+      return { subPath: rawName.slice(idx + marker.length), data: fromFirestoreDoc(firstDoc) };
+    }
+    const eIdx = rawName.indexOf(encodedMarker);
+    if (eIdx !== -1) {
+      return {
+        subPath: decodeURIComponent(rawName.slice(eIdx + encodedMarker.length)),
+        data: fromFirestoreDoc(firstDoc),
+      };
+    }
+    return null;
   },
 };
 

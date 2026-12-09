@@ -20,6 +20,8 @@ import type { DayLog, StapleMeal, UserProfile, WeightEntry } from "../types/nutr
 import type { GroceryItem, PantryItem, Recipe } from "../types/pantry.ts";
 
 const DEMO_FLAG_KEY = "recompass_demo_mode";
+const DEMO_STATE_STORAGE_KEY = "recompass_demo_state_v1";
+let demoActiveMemoryFlag = false;
 
 interface DemoDatabaseState {
   profile: UserProfile;
@@ -59,13 +61,40 @@ function buildFreshDemoState(): DemoDatabaseState {
   };
 }
 
-let demoState: DemoDatabaseState = buildFreshDemoState();
+function hydrateDemoState(): DemoDatabaseState {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      const saved = sessionStorage.getItem(DEMO_STATE_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object" && parsed.profile && parsed.logs) {
+          return parsed as DemoDatabaseState;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage parse error
+  }
+  return buildFreshDemoState();
+}
+
+function persistDemoState(state: DemoDatabaseState): void {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(DEMO_STATE_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore storage quota/disabled error
+  }
+}
+
+let demoState: DemoDatabaseState = hydrateDemoState();
 
 export function isDemoModeActive(): boolean {
   try {
-    return sessionStorage.getItem(DEMO_FLAG_KEY) === "true";
+    return demoActiveMemoryFlag || sessionStorage.getItem(DEMO_FLAG_KEY) === "true";
   } catch {
-    return false;
+    return demoActiveMemoryFlag;
   }
 }
 
@@ -74,24 +103,31 @@ export function isDemoUserId(uid?: string | null): boolean {
 }
 
 export function activateDemoStore(): void {
+  demoActiveMemoryFlag = true;
   demoState = buildFreshDemoState();
   try {
     sessionStorage.setItem(DEMO_FLAG_KEY, "true");
+    persistDemoState(demoState);
   } catch {
     // Ignore storage errors
   }
 }
 
 export function deactivateDemoStore(): void {
+  demoActiveMemoryFlag = false;
   demoState = buildFreshDemoState();
   try {
     sessionStorage.removeItem(DEMO_FLAG_KEY);
+    sessionStorage.removeItem(DEMO_STATE_STORAGE_KEY);
   } catch {
     // Ignore storage errors
   }
 }
 
 export function getDemoState(): DemoDatabaseState {
+  if (typeof window !== "undefined" && isDemoModeActive()) {
+    queueMicrotask(() => persistDemoState(demoState));
+  }
   return demoState;
 }
 
@@ -177,7 +213,10 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
     }
 
     case "estimate_macros": {
-      const raw = String(payload?.foodName || "CUSTOM MEAL").trim();
+      const raw = String(payload?.foodName || "").trim();
+      if (!raw || !/[\p{L}]{2,}/u.test(raw)) {
+        return { error: "INVALID_FOOD" };
+      }
       const macros = buildDemoFoodMacros(raw, raw);
       return { name: raw.toUpperCase(), ...macros };
     }
@@ -234,20 +273,30 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
       };
     }
 
-    case "generate_recipes":
-      return structuredClone(DEMO_RECIPES);
+    case "generate_recipes": {
+      const diet = String(payload?.diet || "").toLowerCase().trim();
+      const list = structuredClone(DEMO_RECIPES);
+      if (diet === "veg" || diet === "vegetarian" || diet === "vegan") {
+        const filtered = list.filter(
+          r => !/\b(egg|eggs|chicken|fish|mutton|prawn)\b/i.test(`${r.title} ${r.ingredients.join(" ")}`)
+        );
+        return filtered.length > 0 ? filtered : list;
+      }
+      return list;
+    }
 
     case "parse_and_classify_food":
       return fastClassifyFood(
         String(payload?.input || ""),
         Number(payload?.fallbackQty) || 1,
-        String(payload?.defaultUnit || "pcs")
+        String(payload?.defaultUnit || "pcs"),
+        false
       );
 
     case "batch_classify_grocery_pantry": {
       const items: string[] = Array.isArray(payload?.items) ? payload.items : [];
       const out: Record<string, any> = {};
-      for (const item of items) out[item] = fastClassifyFood(item, 1, "pcs");
+      for (const item of items) out[item] = fastClassifyFood(item, 1, "pcs", false);
       return out;
     }
 
@@ -257,7 +306,7 @@ export function simulateDemoCompassResponse(action: string, payload: any): any {
     case "chat": {
       const msg = String(payload?.message || "").toLowerCase();
       const hasImages = Array.isArray(payload?.images) && payload.images.length > 0;
-      const wantsEggLog = /\b(log|add|ate|had)\b/.test(msg) && !/\bwhat\b|\bcheck\b|\bhow\b|\bshow\b/.test(msg);
+      const wantsEggLog = /\b(log|add|ate|had)\b.*\beggs?\b/i.test(msg) && !/\bwhat\b|\bcheck\b|\bhow\b|\bshow\b/.test(msg);
 
       if (hasImages) {
         return {

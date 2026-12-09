@@ -32,16 +32,17 @@ export async function getGroceryItems(uid: string): Promise<GroceryItem[]> {
 }
 
 export async function saveGroceryItems(uid: string, items: GroceryItem[]): Promise<void> {
+  const capped = (Array.isArray(items) ? items : []).slice(0, 300);
   if (isDemoUserId(uid)) {
-    getDemoState().groceries = structuredClone(items);
+    getDemoState().groceries = structuredClone(capped);
     return;
   }
   await setDoc(
     doc(db, "users", uid, "groceries", "current"),
-    { items, lastUpdated: new Date().toISOString() },
+    { items: capped, lastUpdated: new Date().toISOString() },
     { merge: true }
   );
-  setCachedData("grocery_items", items);
+  setCachedData("grocery_items", capped);
 }
 
 export async function addRestockItemsToGroceries(
@@ -62,8 +63,26 @@ export async function addRestockItemsToGroceries(
     }));
 
   if (newOnes.length === 0) return 0;
-  await saveGroceryItems(uid, [...existing, ...newOnes]);
+  await saveGroceryItems(uid, [...existing, ...newOnes].slice(0, 300));
   return newOnes.length;
+}
+
+function convertMetricQuantity(qty: number, fromUnitRaw: string, toUnitRaw: string): number | null {
+  const norm = (u: string) => {
+    const low = (u || "").toLowerCase().trim();
+    if (low === "l" || low === "ltr" || low === "litre" || low === "litres") return "l";
+    if (low === "gm" || low === "gms" || low === "gram" || low === "grams") return "g";
+    if (low === "kgs") return "kg";
+    return low;
+  };
+  const from = norm(fromUnitRaw);
+  const to = norm(toUnitRaw);
+  if (from === to) return qty;
+  if (from === "kg" && to === "g") return qty * 1000;
+  if (from === "g" && to === "kg") return qty / 1000;
+  if (from === "l" && to === "ml") return qty * 1000;
+  if (from === "ml" && to === "l") return qty / 1000;
+  return null;
 }
 
 export async function transferGroceriesToPantry(
@@ -81,22 +100,28 @@ export async function transferGroceriesToPantry(
 
   const updated = [...pantryItems];
   for (const item of purchased) {
-    const classified = aiMap[item.name] || fastClassifyFood(item.name, 1, "pcs");
-    const addQty = classified.quantity || 1;
-    const addUnit = classified.unit || "pcs";
-    const resolvedName = classified.name || item.name;
+    const classified = Object.hasOwn(aiMap, item.name)
+      ? aiMap[item.name]
+      : fastClassifyFood(item.name, 1, "pcs", false);
+    const addQty = Number.isFinite(classified.quantity) && classified.quantity > 0 ? classified.quantity : 1;
+    const addUnit = classified.unit === "L" ? "l" : classified.unit || "pcs";
+    const resolvedName = (classified.name || item.name).trim().slice(0, 120) || item.name;
     const resolvedCat =
       item.category && item.category !== "Other" ? item.category : classified.category;
 
     const idx = updated.findIndex(
       p =>
-        p.name.toLowerCase() === resolvedName.toLowerCase() ||
-        p.name.toLowerCase() === item.name.toLowerCase()
+        p.name.toLowerCase().trim() === resolvedName.toLowerCase() ||
+        p.name.toLowerCase().trim() === item.name.toLowerCase().trim()
     );
     if (idx >= 0) {
+      const existingUnit = updated[idx].unit === "L" ? "l" : updated[idx].unit || addUnit;
+      const converted = convertMetricQuantity(addQty, addUnit, existingUnit);
+      const delta = converted !== null ? converted : addQty;
       updated[idx] = {
         ...updated[idx],
-        quantity: (updated[idx].quantity || 0) + addQty,
+        quantity: Math.round(((updated[idx].quantity || 0) + delta) * 1000) / 1000,
+        unit: existingUnit,
         updatedAt: new Date().toISOString(),
       };
     } else {
@@ -104,13 +129,14 @@ export async function transferGroceriesToPantry(
         id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
         name: resolvedName,
         category: resolvedCat,
-        quantity: addQty,
+        quantity: Math.round(addQty * 1000) / 1000,
         unit: addUnit,
         updatedAt: new Date().toISOString(),
       });
     }
   }
 
-  await Promise.all([savePantryItems(uid, updated), saveGroceryItems(uid, remaining)]);
-  return { transferredCount: purchased.length, updatedPantry: updated };
+  const cappedPantry = updated.slice(0, 300);
+  await Promise.all([savePantryItems(uid, cappedPantry), saveGroceryItems(uid, remaining.slice(0, 300))]);
+  return { transferredCount: purchased.length, updatedPantry: cappedPantry };
 }

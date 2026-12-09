@@ -20,7 +20,7 @@ interface QuantityPickerModalProps {
 export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityPickerModalProps) {
   useEscapeClose(true, onCancel);
 
-  const cleaned = cleanFoodName(foodName);
+  const cleaned = cleanFoodName(foodName) || foodName.trim().slice(0, 120) || "Food";
   const initialCached = getCachedPortionProfile(cleaned);
   const initialProfile = initialCached || inferFoodPortionDefaults(cleaned);
   const initialQty = initialProfile.defaultQuantity || initialProfile.presets[0] || "1 serving";
@@ -70,13 +70,15 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
         } else if (p.estimatedMacros) {
           const activeChoice = customRef.current.trim() || selectedRef.current;
           if (activeChoice) {
-            const mult = parseQuantityMultiplier(activeChoice, cleaned);
+            const baseMult = parseQuantityMultiplier(p.defaultQuantity, cleaned) || 1;
+            const targetMult = parseQuantityMultiplier(activeChoice, cleaned) || 1;
+            const ratio = targetMult / baseMult;
             setLiveMacros(prev =>
               prev || {
-                calories: Math.max(1, Math.round(p.estimatedMacros!.calories * mult)),
-                protein: Math.max(0, Math.round(p.estimatedMacros!.protein * mult * 10) / 10),
-                carbs: Math.max(0, Math.round(p.estimatedMacros!.carbs * mult * 10) / 10),
-                fats: Math.max(0, Math.round(p.estimatedMacros!.fats * mult * 10) / 10),
+                calories: Math.max(0, Math.round(p.estimatedMacros!.calories * ratio)),
+                protein: Math.max(0, Math.round(p.estimatedMacros!.protein * ratio * 10) / 10),
+                carbs: Math.max(0, Math.round(p.estimatedMacros!.carbs * ratio * 10) / 10),
+                fats: Math.max(0, Math.round(p.estimatedMacros!.fats * ratio * 10) / 10),
               }
             );
           }
@@ -108,7 +110,26 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
     };
   }, []);
 
-  const triggerQuantityEstimate = (nextQty: string, currentProfile = profile) => {
+  const confirmLockRef = useRef(false);
+
+  const scaleFromDefault = (targetQty: string, baseProfile: FoodPortionProfile) => {
+    if (!baseProfile.estimatedMacros) return null;
+    const baseMult = parseQuantityMultiplier(baseProfile.defaultQuantity, cleaned) || 1;
+    const targetMult = parseQuantityMultiplier(targetQty, cleaned) || 1;
+    const ratio = targetMult / baseMult;
+    return {
+      calories: Math.max(0, Math.round(baseProfile.estimatedMacros.calories * ratio)),
+      protein: Math.max(0, Math.round(baseProfile.estimatedMacros.protein * ratio * 10) / 10),
+      carbs: Math.max(0, Math.round(baseProfile.estimatedMacros.carbs * ratio * 10) / 10),
+      fats: Math.max(0, Math.round(baseProfile.estimatedMacros.fats * ratio * 10) / 10),
+    };
+  };
+
+  const triggerQuantityEstimate = (
+    nextQty: string,
+    currentProfile = profile,
+    isCustomInput = false
+  ) => {
     const trimmed = nextQty.trim();
     if (!trimmed) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -124,18 +145,16 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
     }
 
     setMacroError(null);
-    if (currentProfile.estimatedMacros) {
-      const mult = parseQuantityMultiplier(trimmed, cleaned);
-      setLiveMacros({
-        calories: Math.max(1, Math.round(currentProfile.estimatedMacros.calories * mult)),
-        protein: Math.max(0, Math.round(currentProfile.estimatedMacros.protein * mult * 10) / 10),
-        carbs: Math.max(0, Math.round(currentProfile.estimatedMacros.carbs * mult * 10) / 10),
-        fats: Math.max(0, Math.round(currentProfile.estimatedMacros.fats * mult * 10) / 10),
-      });
+    const scaled = scaleFromDefault(trimmed, currentProfile);
+    if (scaled) {
+      setLiveMacros(scaled);
+    }
+
+    if (isCustomInput || !scaled) {
+      setEstimating(true);
     }
 
     debounceRef.current = setTimeout(async () => {
-      setEstimating(true);
       try {
         const macros = await estimateFoodMacrosAI(cleaned, trimmed);
         if (activeReqRef.current === reqId && macros) {
@@ -143,12 +162,17 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
           setMacroError(null);
         }
       } catch (err: any) {
-        if (activeReqRef.current === reqId && !currentProfile.estimatedMacros) {
-          setMacroError(
-            err?.message === "INVALID_FOOD"
-              ? "Could not recognize that item as food."
-              : "Failed to reach Gemini. Tap retry."
-          );
+        if (activeReqRef.current === reqId) {
+          const msg = String(err?.message || "");
+          if (msg === "INVALID_FOOD" || !currentProfile.estimatedMacros) {
+            setMacroError(
+              msg === "INVALID_FOOD"
+                ? "Could not recognize that item as food."
+                : msg && !/request failed with status/i.test(msg)
+                ? msg
+                : "Failed to reach Gemini. Tap retry."
+            );
+          }
         }
       } finally {
         if (activeReqRef.current === reqId) setEstimating(false);
@@ -163,13 +187,15 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
       setIsLoadingProfile(true);
       setRetryNonce(n => n + 1);
     } else if (activeQty) {
-      triggerQuantityEstimate(activeQty);
+      triggerQuantityEstimate(activeQty, profile, Boolean(custom.trim()));
     }
   };
 
   const confirm = () => {
+    if (confirmLockRef.current) return;
     const qty = custom.trim() || selected;
-    if (qty && liveMacros && !isLoadingProfile && !estimating) {
+    if (qty && liveMacros && !isLoadingProfile && !estimating && !macroError) {
+      confirmLockRef.current = true;
       onConfirm(qty, liveMacros);
     }
   };
@@ -179,15 +205,15 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
       role="dialog"
       aria-modal="true"
       aria-label={`Select portion for ${cleaned}`}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md"
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-sm bg-[#121418] border border-white/[0.08] rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200"
+        className="w-full max-w-sm max-h-[88dvh] overflow-y-auto overscroll-contain bg-[#121418] border border-white/[0.08] rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-400">
                 Select Portion
@@ -198,14 +224,14 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
                 </span>
               )}
             </div>
-            <p className="text-base font-bold text-white mt-0.5 capitalize">{cleaned}</p>
+            <p className="text-base font-bold text-white mt-0.5 capitalize break-words">{cleaned}</p>
             <p className="text-[11px] text-white/40 capitalize">{profile.category} portioning</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
             aria-label="Close portion picker"
-            className="w-8 h-8 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors"
+            className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/50 hover:text-white transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -259,7 +285,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
                 userModifiedRef.current = true;
                 setSelected(p);
                 setCustom("");
-                triggerQuantityEstimate(p);
+                triggerQuantityEstimate(p, profile, false);
               }}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all border ${
                 selected === p && !custom
@@ -274,6 +300,7 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
 
         <input
           type="text"
+          maxLength={120}
           aria-label="Custom food quantity"
           placeholder="Or type custom amount (e.g. 150g, 2 pieces)..."
           value={custom}
@@ -283,22 +310,27 @@ export function QuantityPickerModal({ foodName, onConfirm, onCancel }: QuantityP
             setCustom(val);
             setSelected("");
             if (val.trim()) {
-              triggerQuantityEstimate(val);
+              triggerQuantityEstimate(val, profile, true);
             } else {
               if (debounceRef.current) clearTimeout(debounceRef.current);
               activeReqRef.current += 1;
               setEstimating(false);
               setMacroError(null);
+              setLiveMacros(null);
             }
           }}
-          onKeyDown={e => e.key === "Enter" && confirm()}
+          onKeyDown={e => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              confirm();
+            }
+          }}
           className="w-full bg-white/[0.03] border border-white/[0.08] rounded-2xl px-4 py-2.5 text-xs text-white placeholder-white/30 focus:outline-none focus:border-white/30 transition-all font-medium"
         />
 
         <button
           type="button"
           onClick={confirm}
-          disabled={(!custom.trim() && !selected) || isLoadingProfile || estimating || !liveMacros}
+          disabled={(!custom.trim() && !selected) || isLoadingProfile || estimating || !liveMacros || !!macroError}
           className="w-full h-11 rounded-full bg-white text-black font-bold text-xs uppercase tracking-wider disabled:opacity-30 hover:bg-white/90 active:scale-[0.99] transition-all shadow-sm flex items-center justify-center gap-2"
         >
           {isLoadingProfile || estimating ? (

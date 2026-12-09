@@ -129,7 +129,7 @@ service cloud.firestore {
     function isValidEmail(email) {
       return email is string &&
              email.size() <= 320 &&
-             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+             email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
     }
 
     function isValidBoundedString(val, minLen, maxLen) {

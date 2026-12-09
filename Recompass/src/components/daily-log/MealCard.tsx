@@ -163,7 +163,6 @@ export function MealCard({
           <input
             type="file"
             accept="image/*"
-            capture="environment"
             className="hidden"
             ref={fileRef}
             onChange={e => {
@@ -187,9 +186,10 @@ export function MealCard({
                 key={item.id}
                 className="flex items-center gap-2 sm:gap-3 px-2.5 sm:px-3 py-2.5 rounded-2xl hover:bg-white/[0.02] border-b border-white/[0.04] last:border-0 transition-colors group/item"
               >
-                <div
+                <button
+                  type="button"
                   onClick={() => onEditItem(key, item)}
-                  className="flex-1 cursor-pointer min-w-0"
+                  className="flex-1 text-left cursor-pointer min-w-0"
                 >
                   <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                     <p className="text-xs font-semibold text-white group-hover/item:text-emerald-400 transition-colors break-words leading-snug">
@@ -205,7 +205,7 @@ export function MealCard({
                     {item.calories} kcal &middot; P {item.protein}g &middot; C {item.carbs}g &middot; F{" "}
                     {item.fats}g
                   </p>
-                </div>
+                </button>
 
                 <div className="flex items-center gap-0.5 sm:gap-1 opacity-75 sm:opacity-60 group-hover/item:opacity-100 transition-opacity shrink-0">
                   <button
@@ -273,7 +273,7 @@ export function MealCard({
             value={customText}
             onChange={e => setCustomText(e.target.value)}
             onKeyDown={e => {
-              if (e.key === "Enter") submitCustomInput();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) submitCustomInput();
             }}
             className="flex-1 min-w-0 bg-white/[0.03] border border-white/[0.08] rounded-full px-4 py-2.5 text-xs text-white placeholder-white/35 focus:outline-none focus:border-white/25 transition-all"
           />

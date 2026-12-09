@@ -22,6 +22,7 @@ export interface ChatMessage {
   text: string;
   image?: string | null;
   actions?: AgentAction[];
+  isLocalError?: boolean;
   createdAt?: any;
 }
 

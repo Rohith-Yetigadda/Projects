@@ -13,7 +13,7 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
     <div
       role="status"
       aria-live="polite"
-      className="fixed top-16 lg:top-6 left-1/2 -translate-x-1/2 z-[200] animate-in fade-in slide-in-from-top-4 duration-300 max-w-md w-[92%]"
+      className="fixed top-[calc(env(safe-area-inset-top,0px)+4.75rem)] lg:top-6 left-1/2 -translate-x-1/2 z-[200] animate-in fade-in slide-in-from-top-4 duration-300 max-w-md w-[92%]"
     >
       <div
         className={`backdrop-blur-xl rounded-2xl px-4 py-3 flex items-center gap-3 shadow-2xl border ${

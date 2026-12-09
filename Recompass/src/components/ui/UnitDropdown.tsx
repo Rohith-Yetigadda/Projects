@@ -8,6 +8,7 @@ interface UnitDropdownProps {
   onChange: (newUnit: string) => void;
   className?: string;
   disabled?: boolean;
+  allowAuto?: boolean;
 }
 
 export const UnitDropdown: React.FC<UnitDropdownProps> = ({
@@ -15,6 +16,7 @@ export const UnitDropdown: React.FC<UnitDropdownProps> = ({
   onChange,
   className = "",
   disabled = false,
+  allowAuto = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; placeAbove: boolean } | null>(null);
@@ -24,8 +26,12 @@ export const UnitDropdown: React.FC<UnitDropdownProps> = ({
   const MENU_WIDTH = 176; // w-44
   const ESTIMATED_HEIGHT = 240;
 
-  const normalized = (unit || "pcs").toLowerCase().trim();
-  const currentUnit = ALLOWED_UNITS.find(u => u.value.toLowerCase() === normalized) || {
+  const unitOptions = allowAuto
+    ? [{ value: "auto", label: "Auto", desc: "smart detect unit" }, ...ALLOWED_UNITS]
+    : ALLOWED_UNITS;
+
+  const normalized = (unit || (allowAuto ? "auto" : "pcs")).toLowerCase().trim();
+  const currentUnit = unitOptions.find(u => u.value.toLowerCase() === normalized) || {
     value: unit,
     label: unit,
     desc: ""
@@ -34,6 +40,10 @@ export const UnitDropdown: React.FC<UnitDropdownProps> = ({
   const updatePosition = useCallback(() => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      setIsOpen(false);
+      return;
+    }
     const spaceBelow = window.innerHeight - rect.bottom;
     const placeAbove = spaceBelow < ESTIMATED_HEIGHT && rect.top > spaceBelow;
     const top = placeAbove ? rect.top - 6 : rect.bottom + 6;
@@ -84,6 +94,8 @@ export const UnitDropdown: React.FC<UnitDropdownProps> = ({
         ref={buttonRef}
         type="button"
         disabled={disabled}
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
         onClick={(e) => {
           e.stopPropagation();
           if (!isOpen) updatePosition();
@@ -122,7 +134,7 @@ export const UnitDropdown: React.FC<UnitDropdownProps> = ({
             <div className="px-2.5 py-1 text-[9px] font-bold text-white/30 uppercase tracking-widest border-b border-white/[0.06] mb-1">
               Measurement Unit
             </div>
-            {ALLOWED_UNITS.map((u) => {
+            {unitOptions.map((u) => {
               const isSelected = u.value.toLowerCase() === normalized;
               return (
                 <button

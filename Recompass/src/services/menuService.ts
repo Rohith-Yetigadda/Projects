@@ -31,7 +31,7 @@ export async function getWeeklyMealForDay(
   const found =
     latest.extractedData.find(
       d => d.day?.trim().toLowerCase() === dayName.trim().toLowerCase()
-    ) || latest.extractedData[0] || null;
+    ) || null;
 
   if (found && !isDemoUserId(uid)) {
     setCachedData("weekly_menu_" + dayName, found);
@@ -44,9 +44,10 @@ export async function saveExtractedMenu(
   startDate: string,
   extractedData: MealPlan[]
 ): Promise<SavedMenu> {
+  const capped = (Array.isArray(extractedData) ? extractedData : []).slice(0, 14);
   const uploadedAt = new Date().toISOString();
   if (isDemoUserId(uid)) {
-    setDemoMenuData(extractedData);
+    setDemoMenuData(capped);
     return structuredClone(getDemoState().menus[0]);
   }
 
@@ -55,14 +56,14 @@ export async function saveExtractedMenu(
     startDate,
     status: "ready",
     uploadedAt,
-    extractedData,
+    extractedData: capped,
   };
   await setDoc(doc(db, "users", uid, "menus", menuId), payload);
 
   const saved: SavedMenu = { id: menuId, ...payload };
   clearCachedData("saved_mess_menu");
   clearCachedData("weekly_menu_all");
-  for (const dayPlan of extractedData) {
+  for (const dayPlan of capped) {
     if (dayPlan.day) clearCachedData("weekly_menu_" + dayPlan.day);
   }
   setCachedData("saved_mess_menu", saved);
@@ -74,15 +75,16 @@ export async function updateSavedMenuData(
   menuId: string,
   extractedData: MealPlan[]
 ): Promise<void> {
+  const capped = (Array.isArray(extractedData) ? extractedData : []).slice(0, 14);
   if (isDemoUserId(uid)) {
-    setDemoMenuData(extractedData);
+    setDemoMenuData(capped);
     return;
   }
 
-  await setDoc(doc(db, "users", uid, "menus", menuId), { extractedData }, { merge: true });
+  await setDoc(doc(db, "users", uid, "menus", menuId), { extractedData: capped }, { merge: true });
   clearCachedData("saved_mess_menu");
   clearCachedData("weekly_menu_all");
-  for (const dayPlan of extractedData) {
+  for (const dayPlan of capped) {
     if (dayPlan.day) clearCachedData("weekly_menu_" + dayPlan.day);
   }
 }

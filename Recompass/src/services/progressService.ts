@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { clearCachedData, setCachedData } from "@/lib/dataCache";
+import { setCachedData } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import type { DayLog, WeightEntry } from "@/types/nutrition";
 import { getDemoState, isDemoUserId } from "./demoStore";
@@ -50,13 +50,16 @@ export async function recordWeightCheckin(
   weightKg: number,
   currentWeights: WeightEntry[]
 ): Promise<WeightEntry[]> {
+  if (!Number.isFinite(weightKg) || weightKg < 30 || weightKg > 500) {
+    throw new Error("Weight must be between 30 and 500 kg");
+  }
   const rounded = Math.round(weightKg * 10) / 10;
   const updated = [
     ...currentWeights.filter(w => w.date !== dateStr),
     { date: dateStr, weight: rounded },
   ]
     .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-30);
+    .slice(-1000);
 
   if (isDemoUserId(uid)) {
     getDemoState().weights = updated;
@@ -73,15 +76,6 @@ export async function recordWeightCheckin(
     setDoc(doc(db, "users", uid, "profile", "main"), { weight: rounded }, { merge: true }),
   ]);
 
-  const formattedForCache = updated.slice(-14).map(w => ({
-    date: w.date,
-    label: new Date(w.date + "T12:00:00").toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-    }),
-    weight: w.weight,
-  }));
-  setCachedData("weight_history_v1", formattedForCache);
-  clearCachedData("progress_7_days_v2");
+  setCachedData(`${uid}:weight_history_v2`, updated);
   return updated;
 }

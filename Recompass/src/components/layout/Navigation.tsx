@@ -2,8 +2,14 @@ import { CabochonLogo } from "@/components/brand/CabochonLogo";
 import { useState } from "react";
 import { NavLink, useNavigate, Link } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
+import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { signOutFirebaseUser } from "@/services/authService";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+
+function getSafeInitial(name?: string | null): string {
+  const first = Array.from((name || "U").trim())[0];
+  return first ? first.toUpperCase() : "U";
+}
 import {
   Home,
   CalendarDays,
@@ -63,7 +69,7 @@ export function Sidebar() {
           className="flex items-center gap-3 px-3 py-2.5 rounded-2xl bg-white/[0.03] border border-white/[0.06] mb-6 hover:bg-white/[0.06] hover:border-white/10 transition-all duration-200 group"
         >
           <div className="w-8 h-8 rounded-xl bg-white/10 border border-white/10 flex items-center justify-center text-white text-xs font-bold">
-            {userProfile.name?.[0]?.toUpperCase() ?? "U"}
+            {getSafeInitial(userProfile.name)}
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold truncate text-white group-hover:text-white/90">{userProfile.name}</p>
@@ -139,6 +145,8 @@ export function MobileHeader() {
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const navigate = useNavigate();
 
+  useEscapeClose(menuOpen, () => setMenuOpen(false));
+
   const handleLogout = async () => {
     if (isDemo) {
       exitDemoMode();
@@ -152,9 +160,11 @@ export function MobileHeader() {
     <>
       <header className="lg:hidden flex items-center justify-between min-h-14 h-[calc(3.5rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] px-4 bg-[#0a0b0e]/90 backdrop-blur-xl border-b border-white/[0.06] shrink-0 z-40 sticky top-0">
         <button
+          type="button"
           onClick={() => setMenuOpen(true)}
           aria-label="Open menu"
-          className="w-10 h-10 flex items-center justify-center rounded-xl bg-white/[0.05] border border-white/[0.08] text-white/70 hover:text-white transition-colors"
+          aria-expanded={menuOpen}
+          className="w-11 h-11 flex items-center justify-center rounded-xl bg-white/[0.05] border border-white/[0.08] text-white/70 hover:text-white transition-colors"
         >
           <Menu className="w-4 h-4" />
         </button>
@@ -167,24 +177,31 @@ export function MobileHeader() {
         <Link
           to="/app/profile"
           aria-label="Profile"
-          className="w-10 h-10 flex items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.05] text-white/80 hover:border-white/20 transition-colors"
+          className="w-11 h-11 flex items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.05] text-white/80 hover:border-white/20 transition-colors"
         >
           <User className="w-4 h-4" />
         </Link>
       </header>
 
       {/* Side Drawer Menu Overlay */}
-      <div className={`lg:hidden fixed inset-0 z-[100] flex justify-start transition-all duration-300 ${menuOpen ? "pointer-events-auto" : "pointer-events-none"}`}>
-        <div 
-          className={`absolute inset-0 bg-black/70 backdrop-blur-md transition-opacity duration-300 ${menuOpen ? "opacity-100" : "opacity-0"}`} 
-          onClick={() => setMenuOpen(false)} 
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation menu"
+        aria-hidden={!menuOpen}
+        inert={!menuOpen ? true : undefined}
+        className={`lg:hidden fixed inset-0 z-[100] flex justify-start transition-all duration-300 ${menuOpen ? "pointer-events-auto" : "pointer-events-none"}`}
+      >
+        <div
+          className={`absolute inset-0 bg-black/70 backdrop-blur-md transition-opacity duration-300 ${menuOpen ? "opacity-100" : "opacity-0"}`}
+          onClick={() => setMenuOpen(false)}
         />
-        
+
         <div className={`relative w-72 h-full bg-[#0c0e12] border-r border-white/[0.08] shadow-2xl transition-transform duration-300 flex flex-col pt-[env(safe-area-inset-top)] pb-safe ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}>
           <div className="p-5 border-b border-white/[0.06] flex items-center justify-between bg-white/[0.02]">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/10 flex items-center justify-center text-white font-bold text-sm">
-                {userProfile?.name?.charAt(0) || "U"}
+                {getSafeInitial(userProfile?.name)}
               </div>
               <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-bold text-white truncate">{userProfile?.name || "User"}</h2>
@@ -192,9 +209,10 @@ export function MobileHeader() {
               </div>
             </div>
             <button
+              type="button"
               onClick={() => setMenuOpen(false)}
               aria-label="Close menu"
-              className="w-9 h-9 flex items-center justify-center rounded-xl bg-white/[0.05] text-white/50 hover:text-white transition-colors"
+              className="w-11 h-11 flex items-center justify-center rounded-xl bg-white/[0.05] text-white/50 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

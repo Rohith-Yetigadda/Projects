@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
-import { clearCachedData, setCachedData } from "@/lib/dataCache";
+import { clearCachedMatching, setCachedData } from "@/lib/dataCache";
 import { db } from "@/lib/firebase/config";
 import {
   cleanFoodName,
@@ -74,10 +74,10 @@ export async function saveDailyLog(
   const totals = recalculateDayTotals(dayLog);
   const payload: DayLog = {
     date: dateStr,
-    breakfast: dayLog.breakfast || [],
-    lunch: dayLog.lunch || [],
-    dinner: dayLog.dinner || [],
-    snacks: dayLog.snacks || [],
+    breakfast: (dayLog.breakfast || []).slice(-100),
+    lunch: (dayLog.lunch || []).slice(-100),
+    dinner: (dayLog.dinner || []).slice(-100),
+    snacks: (dayLog.snacks || []).slice(-100),
     totals,
   };
 
@@ -87,7 +87,7 @@ export async function saveDailyLog(
   }
 
   setCachedData("daily_log_" + dateStr, payload);
-  clearCachedData("progress_7_days_v2");
+  clearCachedMatching("progress_w_");
   await setDoc(doc(db, "users", uid, "logs", dateStr), payload);
   return payload;
 }
@@ -141,7 +141,7 @@ export async function estimateFoodMacrosAI(
   const cleanedName = cleanFoodName(foodName);
   const queryStr = (quantity ? `${quantity} ${cleanedName}` : cleanedName).trim();
 
-  if (isCustom && cleanedName.length > 0 && !/[a-zA-Z]{2,}/.test(cleanedName)) {
+  if (isCustom && cleanedName.length > 0 && !/[\p{L}]{2,}/u.test(cleanedName)) {
     throw new Error("INVALID_FOOD");
   }
 

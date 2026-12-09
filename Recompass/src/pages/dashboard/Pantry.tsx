@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { Link } from "react-router-dom";
 import {
@@ -24,6 +24,7 @@ import { getPantryItems, savePantryItems } from "@/services/pantryService";
 import { CategoryDropdown } from "@/components/ui/CategoryDropdown";
 import { UnitDropdown } from "@/components/ui/UnitDropdown";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { createClientId } from "@/lib/idUtils";
 import type { PantryItem } from "@/types/pantry";
 
 const CATEGORIES = [
@@ -44,6 +45,10 @@ export default function Pantry() {
   const { currentUser } = useAuth();
   const cachedItems = !isDemoModeActive() ? getCachedData<PantryItem[]>("pantry_items") : null;
   const [items, setItems] = useState<PantryItem[]>(cachedItems || []);
+  const itemsRef = useRef<PantryItem[]>(items);
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
   const [loading, setLoading] = useState(!cachedItems);
   const [addingItem, setAddingItem] = useState(false);
   const [itemToDelete, setItemToDelete] = useState<PantryItem | null>(null);
@@ -78,18 +83,27 @@ export default function Pantry() {
     } catch {}
   }, [sortBy, sortOrder]);
 
-  // New Item State
+  // New Item State ("auto" displays Auto until explicitly picked so unit inference never lies)
   const [newName, setNewName] = useState("");
   const [newQuantity, setNewQuantity] = useState("1");
-  const [newUnit, setNewUnit] = useState("pcs");
+  const [newUnit, setNewUnit] = useState("auto");
 
   // Notification Toast / Message
   const [notification, setNotification] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restockLockRef = useRef(false);
 
   const showNotification = (msg: string) => {
     setNotification(msg);
-    setTimeout(() => setNotification(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setNotification(null), 3500);
   };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -122,27 +136,52 @@ export default function Pantry() {
   // Instant 0ms Add Item Handler with Fast Classification
   const handleAddItem = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || addingItem) return;
 
-    const rawInput = newName.trim();
-    const fallbackQty = Math.max(0, parseFloat(newQuantity) || 1);
-    
-    // 1. Instant Synchronous Classification (<1ms)
-    const parsed = fastClassifyFood(rawInput, fallbackQty, newUnit);
+    const rawInput = newName.trim().slice(0, 120);
+    const parsedNum = parseFloat(newQuantity);
+    const fallbackQty = Number.isFinite(parsedNum) && parsedNum >= 0 ? Math.min(100_000, parsedNum) : 1;
 
-    const existingIndex = items.findIndex(
+    // 1. Instant Synchronous Classification (<1ms), respecting user's explicit unit pick
+    const isExplicitUnit = newUnit !== "auto";
+    const baseUnit = isExplicitUnit ? newUnit : "pcs";
+    const parsed = fastClassifyFood(rawInput, fallbackQty, baseUnit, isExplicitUnit);
+
+    const existingIndex = itemsRef.current.findIndex(
       i => i.name.toLowerCase() === parsed.name.toLowerCase()
     );
 
+    const convertDeltaForExisting = (existingUnit: string, addQty: number, addUnit: string): number => {
+      const eu = existingUnit.toLowerCase().trim();
+      const au = addUnit.toLowerCase().trim();
+      if (eu === au) return addQty;
+      if (eu === "g" && au === "kg") return addQty * 1000;
+      if (eu === "kg" && au === "g") return addQty / 1000;
+      if (eu === "ml" && (au === "l" || au === "ltr")) return addQty * 1000;
+      if ((eu === "l" || eu === "ltr") && au === "ml") return addQty / 1000;
+      return addQty;
+    };
+
     let updated: PantryItem[];
-    const addedId = Date.now().toString();
+    const addedId = createClientId();
+    let targetItemId = addedId;
     if (existingIndex >= 0) {
-      updated = items.map((item, idx) => 
-        idx === existingIndex 
-          ? { ...item, quantity: item.quantity + parsed.quantity, category: parsed.category !== "Other" ? parsed.category : item.category, updatedAt: new Date().toISOString() }
+      const existingItem = itemsRef.current[existingIndex];
+      targetItemId = existingItem.id;
+      const convertedAdd = convertDeltaForExisting(existingItem.unit, parsed.quantity, parsed.unit);
+      const nextQty = Math.min(100_000, Math.round((existingItem.quantity + convertedAdd) * 100) / 100);
+      updated = itemsRef.current.map((item, idx) =>
+        idx === existingIndex
+          ? {
+              ...item,
+              quantity: nextQty,
+              category: parsed.category !== "Other" ? parsed.category : item.category,
+              updatedAt: new Date().toISOString(),
+            }
           : item
       );
-      showNotification(`Added +${parsed.quantity} ${parsed.unit} to ${items[existingIndex].name}`);
+      const displayAddedQty = Math.round(convertedAdd * 100) / 100;
+      showNotification(`Added +${displayAddedQty} ${existingItem.unit} to ${existingItem.name}`);
     } else {
       const newItem: PantryItem = {
         id: addedId,
@@ -150,39 +189,44 @@ export default function Pantry() {
         category: parsed.category,
         quantity: parsed.quantity,
         unit: parsed.unit,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
-      updated = [newItem, ...items];
+      updated = [newItem, ...itemsRef.current];
       showNotification(`Added "${newItem.name}" (${parsed.quantity} ${parsed.unit}) • ${parsed.category}`);
     }
 
     // Instant UI update (<1ms)
-    savePantry(updated);
+    itemsRef.current = updated;
+    void savePantry(updated);
     setNewName("");
     setNewQuantity("1");
+    setNewUnit("auto");
     setAddingItem(false);
 
     // 2. If category was ambiguous or composite/unrecognized, refine in background with Gemini AI
-    const shouldInferStock = parsed.category === "Other" && !/^\d/.test(rawInput) && fallbackQty === 1 && newUnit === "pcs";
+    const shouldInferStock = parsed.category === "Other" && !/^\d/.test(rawInput) && fallbackQty === 1 && !isExplicitUnit;
     if (parsed.category === "Other" || /\b(butter chicken|and|with|&)\b/i.test(rawInput)) {
-      classifyFoodWithAI(rawInput, fallbackQty, newUnit, { inferRealisticStock: shouldInferStock }).then(aiResult => {
+      classifyFoodWithAI(rawInput, fallbackQty, baseUnit, { inferRealisticStock: shouldInferStock }).then(aiResult => {
         if (aiResult && aiResult.category !== "Other") {
-          setItems(prev => {
-            const refined = prev.map(it =>
-              it.id === addedId
-                ? {
-                    ...it,
-                    category: aiResult.category,
-                    name: aiResult.name || it.name,
-                    ...(shouldInferStock && aiResult.unit ? { unit: aiResult.unit, quantity: aiResult.quantity || it.quantity } : {}),
-                  }
-                : it
-            );
-            if (currentUser) {
-              savePantryItems(currentUser.uid, refined).catch(console.error);
-            }
-            return refined;
-          });
+          const latest = itemsRef.current;
+          if (!latest.some(it => it.id === targetItemId)) return;
+          const refined = latest.map(it =>
+            it.id === targetItemId
+              ? {
+                  ...it,
+                  category: aiResult.category,
+                  name: aiResult.name || it.name,
+                  ...(shouldInferStock && aiResult.unit && existingIndex < 0
+                    ? { unit: aiResult.unit, quantity: aiResult.quantity || it.quantity }
+                    : {}),
+                }
+              : it
+          );
+          itemsRef.current = refined;
+          setItems(refined);
+          if (currentUser) {
+            savePantryItems(currentUser.uid, refined).catch(console.error);
+          }
         }
       }).catch(console.error);
     }
@@ -190,9 +234,15 @@ export default function Pantry() {
 
   // Adjust Quantity via Steppers
   const handleAdjustQuantity = (id: string, delta: number) => {
+    setEditingQuantities(prev => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
     const updated = items.map(item => {
       if (item.id === id) {
-        const nextQty = Math.max(0, Math.round((item.quantity + delta) * 100) / 100);
+        const nextQty = Math.min(100_000, Math.max(0, Math.round((item.quantity + delta) * 100) / 100));
         return { ...item, quantity: nextQty, updatedAt: new Date().toISOString() };
       }
       return item;
@@ -252,10 +302,11 @@ export default function Pantry() {
   };
 
   const handleRestockAllLow = async () => {
-    if (!currentUser) return;
+    if (!currentUser || restockLockRef.current) return;
     const lowStockItems = items.filter(i => getStockStatus(i) !== "in_stock");
     if (lowStockItems.length === 0) return;
 
+    restockLockRef.current = true;
     try {
       const added = await addRestockItemsToGroceries(
         currentUser.uid,
@@ -268,6 +319,9 @@ export default function Pantry() {
       }
     } catch (err) {
       console.error("Error restocking low items:", err);
+      showNotification("Failed to add low-stock items to groceries.");
+    } finally {
+      restockLockRef.current = false;
     }
   };
 
@@ -338,10 +392,14 @@ export default function Pantry() {
   return (
     <div className="w-full max-w-4xl mx-auto space-y-3.5 sm:space-y-5 animate-in fade-in duration-500 pb-2 sm:pb-4">
       
-      {/* Toast Notification (clears mobile header bar on <lg) */}
+      {/* Toast Notification (clears mobile header & notch) */}
       {notification && (
-        <div className="fixed top-16 lg:top-6 right-4 md:right-8 z-50 px-4 py-2.5 rounded-2xl bg-white text-black font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200 max-w-[calc(100vw-2rem)]">
-          <Check className="w-4 h-4 text-emerald-600 stroke-[2.5] shrink-0" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-[calc(env(safe-area-inset-top,0px)+4.75rem)] lg:top-6 left-1/2 -translate-x-1/2 z-[200] px-4 py-2.5 rounded-2xl bg-[#0f1713]/95 border border-emerald-500/35 text-emerald-200 font-semibold text-xs shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200 max-w-[92%] sm:max-w-md backdrop-blur-xl"
+        >
+          <Check className="w-4 h-4 text-emerald-400 stroke-[2.5] shrink-0" />
           <span className="truncate">{notification}</span>
         </div>
       )}
@@ -474,6 +532,7 @@ export default function Pantry() {
             
             <input
               type="text"
+              maxLength={120}
               placeholder="Add with AI (e.g. Peanut Butter, 6 Eggs, 500g Oats)..."
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -491,6 +550,7 @@ export default function Pantry() {
                   type="number"
                   step="any"
                   min="0"
+                  max="100000"
                   value={newQuantity}
                   onChange={(e) => setNewQuantity(e.target.value)}
                   disabled={addingItem}
@@ -501,7 +561,8 @@ export default function Pantry() {
               {/* Luxury Custom Unit Dropdown Popover */}
               <UnitDropdown
                 unit={newUnit}
-                onChange={setNewUnit}
+                allowAuto
+                onChange={(u) => setNewUnit(u)}
                 disabled={addingItem}
               />
             </div>

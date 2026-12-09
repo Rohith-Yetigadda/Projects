@@ -4,12 +4,58 @@ export interface CachedMacroEstimate extends MacroTotals {
   name?: string;
 }
 
-const PORTION_MEMORY_CACHE = new Map<string, FoodPortionProfile>();
-const MACRO_MEMORY_CACHE = new Map<string, CachedMacroEstimate>();
+const PORTION_STORAGE_KEY = "recompass_portion_profiles_v1";
+const MACRO_STORAGE_KEY = "recompass_macro_estimates_v1";
+const MAX_LOCAL_CACHE_ENTRIES = 200;
+
+function hydrateMap<T>(storageKey: string): Map<string, T> {
+  const map = new Map<string, T>();
+  try {
+    if (typeof localStorage === "undefined") return map;
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const pair of parsed.slice(-MAX_LOCAL_CACHE_ENTRIES)) {
+        if (Array.isArray(pair) && typeof pair[0] === "string" && pair[1] && typeof pair[1] === "object") {
+          map.set(pair[0], pair[1] as T);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return map;
+}
+
+function persistMap<T>(storageKey: string, map: Map<string, T>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    while (map.size > MAX_LOCAL_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+    localStorage.setItem(storageKey, JSON.stringify(Array.from(map.entries())));
+  } catch {
+    // Ignore quota/private mode errors
+  }
+}
+
+const PORTION_MEMORY_CACHE = hydrateMap<FoodPortionProfile>(PORTION_STORAGE_KEY);
+const MACRO_MEMORY_CACHE = hydrateMap<CachedMacroEstimate>(MACRO_STORAGE_KEY);
 
 export function clearPortionAndMacroCaches(): void {
   PORTION_MEMORY_CACHE.clear();
   MACRO_MEMORY_CACHE.clear();
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(PORTION_STORAGE_KEY);
+      localStorage.removeItem(MACRO_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage removal errors
+  }
 }
 
 export function getCachedMacroEstimate(queryKey: string): CachedMacroEstimate | null {
@@ -17,13 +63,17 @@ export function getCachedMacroEstimate(queryKey: string): CachedMacroEstimate | 
 }
 
 export function setCachedMacroEstimate(queryKey: string, value: CachedMacroEstimate): void {
-  MACRO_MEMORY_CACHE.set(queryKey.toLowerCase().trim(), value);
+  const key = queryKey.toLowerCase().trim();
+  if (!key) return;
+  MACRO_MEMORY_CACHE.set(key, value);
+  persistMap(MACRO_STORAGE_KEY, MACRO_MEMORY_CACHE);
 }
 
 export function setCachedPortionProfile(foodName: string, profile: FoodPortionProfile): void {
   const cleaned = cleanFoodName(foodName).toLowerCase();
   if (!cleaned) return;
   PORTION_MEMORY_CACHE.set(cleaned, profile);
+  persistMap(PORTION_STORAGE_KEY, PORTION_MEMORY_CACHE);
   if (profile.estimatedMacros) {
     setCachedMacroEstimate(`${profile.defaultQuantity} ${cleaned}`, {
       ...profile.estimatedMacros,
@@ -52,7 +102,7 @@ export function cleanFoodName(raw: string): string {
       ""
     )
     .replace(
-      /\s+\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|bowl|cup|glass|ml|g|gm|katori)?$/i,
+      /\s+\d+(?:\.\d+)?\s*(?:pc|pcs|nos?|piece|pieces|slice|slices|plate|bowl|cup|glass|ml|g|gm|katori)$/i,
       ""
     )
     .replace(/^[-,:.]+|[-,:.]+$/g, "")
@@ -68,11 +118,16 @@ export function sanitizeMacros(raw: {
   carbs?: number;
   fats?: number;
 }): MacroTotals {
-  const calories = Math.max(0, Math.round(Number(raw.calories) || 0));
-  const protein = Math.max(0, Math.round((Number(raw.protein) || 0) * 10) / 10);
-  const carbs = Math.max(0, Math.round((Number(raw.carbs) || 0) * 10) / 10);
-  const fats = Math.max(0, Math.round((Number(raw.fats) || 0) * 10) / 10);
-  const finalCals = calories > 0 ? calories : Math.round(protein * 4 + carbs * 4 + fats * 9);
+  const finiteCal = Number.isFinite(Number(raw.calories)) ? Number(raw.calories) : 0;
+  const finiteProt = Number.isFinite(Number(raw.protein)) ? Number(raw.protein) : 0;
+  const finiteCarbs = Number.isFinite(Number(raw.carbs)) ? Number(raw.carbs) : 0;
+  const finiteFats = Number.isFinite(Number(raw.fats)) ? Number(raw.fats) : 0;
+  const calories = Math.min(20_000, Math.max(0, Math.round(finiteCal)));
+  const protein = Math.min(10_000, Math.max(0, Math.round(finiteProt * 10) / 10));
+  const carbs = Math.min(10_000, Math.max(0, Math.round(finiteCarbs * 10) / 10));
+  const fats = Math.min(10_000, Math.max(0, Math.round(finiteFats * 10) / 10));
+  const finalCals =
+    calories > 0 ? calories : Math.min(20_000, Math.round(protein * 4 + carbs * 4 + fats * 9));
 
   return {
     calories: finalCals,
@@ -92,15 +147,34 @@ export function parseQuantityMultiplier(quantity: string, foodName = ""): number
 
   const mainText = q.replace(/\([^)]*\)/g, "").trim();
 
-  if (/\b(?:half|0\.5|1\/2)\s*(?:ladle|paddle|glass|cup|mug|serving|plate|piece|slice|scoop)?\b/i.test(mainText)) {
+  // Check mixed or fractional quantities before keyword matching ("1 1/2 cups", "1/2 cup")
+  const fracUnitMatch = mainText.match(
+    /^(?:(\d+)\s+)?(\d+)\/(\d+)\s*(?:(big\s*mug)s?|(mug)s?|(plate)s?|(cup)s?|(tbsp)|(tsp)|[a-z]+)?\b/i
+  );
+  if (fracUnitMatch) {
+    const whole = fracUnitMatch[1] ? parseFloat(fracUnitMatch[1]) : 0;
+    const num = parseFloat(fracUnitMatch[2]);
+    const den = parseFloat(fracUnitMatch[3]);
+    if (den > 0 && Number.isFinite(whole + num / den)) {
+      const baseQty = whole + num / den;
+      if (fracUnitMatch[4]) return Math.round(baseQty * 2.0 * 100) / 100;
+      if (fracUnitMatch[5] || fracUnitMatch[6]) return Math.round(baseQty * 1.67 * 100) / 100;
+      if (fracUnitMatch[9]) return Math.round(baseQty * 0.33 * 100) / 100;
+      return Math.round(baseQty * 100) / 100;
+    }
+  }
+
+  // Handle "half mug" specifically before generic "half" match
+  if (/\bhalf\s*mug\b/i.test(mainText)) return 0.83;
+  if (/\b(?:half|0\.5|\b1\/2)\s*(?:ladle|paddle|glass|cup|serving|plate|piece|slice|scoop)?\b/i.test(mainText)) {
     return 0.5;
   }
-  if (/\b(?:quarter|0\.25|1\/4)\b/i.test(mainText)) return 0.25;
+  if (/\b(?:quarter|0\.25|\b1\/4)\b/i.test(mainText)) return 0.25;
   if (/small\s+(?:ladle|paddle|cup|portion|piece)/i.test(mainText)) return 0.65;
   if (/large\s+(?:ladle|paddle|glass|mug|portion|piece)|big\b/i.test(mainText)) return 1.5;
 
   const mulMatch = mainText.match(
-    /^(\d+(?:\.\d+)?)\s*(?:(big\s*mug)s?|(mug)s?|(plate)s?|(cup)s?|(tbsp)|(tsp))\b/i
+    /^(\d+(?:\.\d+)?|\.\d+)\s*(?:(big\s*mug)s?|(mug)s?|(plate)s?|(cup)s?|(tbsp)|(tsp))\b/i
   );
   if (mulMatch) {
     const qtyNum = parseFloat(mulMatch[1]);
@@ -113,34 +187,48 @@ export function parseQuantityMultiplier(quantity: string, foodName = ""): number
       if (mulMatch[7]) return qtyNum * 0.33;
     }
   }
-  if (/half\s*cup\b/i.test(mainText)) return 0.5;
-  if (/half\s*mug\b/i.test(mainText)) return 0.83;
+
+  const isLadleLiquid = /\b(dal|sambar|rasam|curry|gravy|soup|chole|rajma|kadhi)\b/.test(f);
+
+  // Check metric weight/volume BEFORE generic countMatch so "30 ml" / "50 g" never return 30 / 50
+  const explicitWeightOrVolMatch = mainText.match(
+    /^(\d+(?:\.\d+)?|\.\d+)\s*(ml|l|ltr|liters?|litres?|g|gm|gms|grams?|kg)\b/i
+  );
+  if (explicitWeightOrVolMatch) {
+    const val = parseFloat(explicitWeightOrVolMatch[1]);
+    const unit = explicitWeightOrVolMatch[2].toLowerCase();
+    if (Number.isFinite(val) && val > 0) {
+      if (unit === "ml") {
+        return Math.max(0.1, Math.round((val / (isLadleLiquid ? 100 : 150)) * 100) / 100);
+      }
+      if (/^(l|ltr|liters?|litres?)$/.test(unit)) {
+        return Math.max(0.1, Math.round(((val * 1000) / (isLadleLiquid ? 100 : 150)) * 100) / 100);
+      }
+      if (unit === "kg") {
+        return Math.max(0.1, Math.round(((val * 1000) / 150) * 100) / 100);
+      }
+      return Math.max(0.1, Math.round((val / 150) * 100) / 100);
+    }
+  }
 
   const countMatch = mainText.match(
-    /^(\d+(?:\.\d+)?)\s*(?:nos?|pcs?|pieces?|ladles?|paddles?|glasses?|cups?|mugs?|slices?|scoops?|rotis?|chapatis?|eggs?|servings?|plates?)?\b/
+    /^(\d+(?:\.\d+)?|\.\d+)\s*(?:nos?|pcs?|pieces?|ladles?|paddles?|glasses?|cups?|mugs?|slices?|scoops?|rotis?|chapatis?|eggs?|servings?|plates?)?\b/
   );
   if (countMatch) {
     const count = parseFloat(countMatch[1]);
     if (!isNaN(count) && count > 0 && count <= 50) return count;
   }
 
-  const isLiquidDish = /\b(dal|sambar|rasam|curry|gravy|soup|chole|rajma|milk|tea|coffee|shake|smoothie|juice)\b/.test(
-    f
-  );
-  const mlMatch =
-    q.match(/^(\d+(?:\.\d+)?)\s*ml\b/) ||
-    (!countMatch ? q.match(/(\d+(?:\.\d+)?)\s*ml\b/) : null);
+  const mlMatch = q.match(/(\d+(?:\.\d+)?)\s*ml\b/);
   if (mlMatch) {
     const ml = parseFloat(mlMatch[1]);
-    if (isLiquidDish) {
+    if (isLadleLiquid) {
       return Math.max(0.1, Math.round((ml / 100) * 100) / 100);
     }
     return Math.max(0.1, Math.round((ml / 150) * 100) / 100);
   }
 
-  const gMatch =
-    q.match(/^(\d+(?:\.\d+)?)\s*(?:g|gm|grams)\b/) ||
-    (!countMatch ? q.match(/(\d+(?:\.\d+)?)\s*(?:g|gm|grams)\b/) : null);
+  const gMatch = q.match(/(\d+(?:\.\d+)?)\s*(?:g|gm|grams)\b/);
   if (gMatch) {
     const g = parseFloat(gMatch[1]);
     return Math.max(0.1, Math.round((g / 150) * 100) / 100);
@@ -323,7 +411,7 @@ export function parseCustomFoodInput(input: string): { foodName: string; quantit
     };
   }
 
-  const numFoodMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s+([a-zA-Z].+)$/i);
+  const numFoodMatch = trimmed.match(/^((?:\d+(?:\.\d+)?|\.\d+))\s+([^\s\d].+)$/u);
   if (numFoodMatch) {
     return {
       foodName: numFoodMatch[2].trim(),

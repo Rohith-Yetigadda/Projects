@@ -52,9 +52,7 @@ export function useWeeklyMenu(uid?: string) {
     (dayName: string): MealPlan | null => {
       if (allMenus.length === 0) return null;
       return (
-        allMenus.find(d => d.day?.trim().toLowerCase() === dayName.trim().toLowerCase()) ||
-        allMenus[0] ||
-        null
+        allMenus.find(d => d.day?.trim().toLowerCase() === dayName.trim().toLowerCase()) || null
       );
     },
     [allMenus]

@@ -5,10 +5,11 @@ export interface RateLimitResult {
 }
 
 const BUCKETS = new Map<string, number[]>();
+const MAX_BUCKETS = 5000;
 let lastPruneAt = Date.now();
 
 function pruneStaleBuckets(now: number, maxWindowMs: number) {
-  if (now - lastPruneAt < 60_000) return;
+  if (BUCKETS.size < MAX_BUCKETS && now - lastPruneAt < 60_000) return;
   lastPruneAt = now;
   const cutoff = now - maxWindowMs;
   for (const [k, stamps] of BUCKETS.entries()) {
@@ -18,6 +19,11 @@ function pruneStaleBuckets(now: number, maxWindowMs: number) {
     } else {
       BUCKETS.set(k, active);
     }
+  }
+  while (BUCKETS.size >= MAX_BUCKETS) {
+    const oldestKey = BUCKETS.keys().next().value;
+    if (oldestKey === undefined) break;
+    BUCKETS.delete(oldestKey);
   }
 }
 

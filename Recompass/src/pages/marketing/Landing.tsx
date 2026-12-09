@@ -58,7 +58,7 @@ export default function Landing() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#0a0b0e] text-white selection:bg-emerald-500/30 selection:text-emerald-300 font-sans antialiased overflow-x-hidden">
+    <div className="min-h-screen bg-[#0a0b0e] text-white selection:bg-emerald-500/30 selection:text-emerald-300 font-sans antialiased overflow-x-clip">
       
       {/* Ambient background glows */}
       <div className="fixed top-0 left-1/2 -translate-x-1/2 w-[1100px] h-[550px] bg-emerald-500/[0.045] blur-[160px] pointer-events-none rounded-full" />
@@ -88,7 +88,7 @@ export default function Landing() {
           </nav>
 
           {/* Right CTAs */}
-          <div className="hidden sm:flex items-center gap-3">
+          <div className="hidden md:flex items-center gap-3">
             <Link 
               to="/login" 
               className="text-xs font-semibold text-white/70 hover:text-white px-3.5 py-2 rounded-xl hover:bg-white/[0.04] transition-all"
@@ -105,7 +105,7 @@ export default function Landing() {
           </div>
 
           {/* Mobile Menu Button */}
-          <div className="flex items-center gap-2 sm:hidden">
+          <div className="flex items-center gap-2 md:hidden">
             <Link 
               to="/login" 
               className="text-xs font-semibold text-white/70 hover:text-white px-2.5 py-1.5"
@@ -113,9 +113,11 @@ export default function Landing() {
               Sign In
             </Link>
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="p-2 rounded-xl bg-white/[0.04] border border-white/[0.08] text-white/80 hover:text-white transition-all"
+              className="w-11 h-11 flex items-center justify-center rounded-xl bg-white/[0.04] border border-white/[0.08] text-white/80 hover:text-white transition-all"
               aria-label="Toggle menu"
+              aria-expanded={mobileMenuOpen}
             >
               {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
@@ -125,7 +127,7 @@ export default function Landing() {
 
         {/* Mobile Dropdown Menu */}
         {mobileMenuOpen && (
-          <div className="sm:hidden border-t border-white/[0.06] bg-[#0a0b0e]/95 backdrop-blur-2xl px-4 py-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="md:hidden border-t border-white/[0.06] bg-[#0a0b0e]/95 backdrop-blur-2xl px-4 py-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
             <nav className="flex flex-col space-y-2 text-sm font-medium text-white/70">
               <a 
                 href="#features" 

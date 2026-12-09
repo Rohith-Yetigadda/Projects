@@ -73,13 +73,27 @@ export default function CompassChat() {
   const [isInitializing, setIsInitializing] = useState(true);
 
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
   const [mimeType, setMimeType] = useState<string>("");
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollListRef = useRef<HTMLDivElement>(null);
   const skipNextSessionLoadRef = useRef<string | null>(null);
+  const sendLockRef = useRef(false);
+  const activeSessionRef = useRef<string | null>(null);
+  const deletingSessionRef = useRef(false);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    activeSessionRef.current = currentSessionId;
+  }, [currentSessionId]);
+
+  useEffect(() => {
+    const el = scrollListRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (loading || distanceFromBottom < 180) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [messages.length, loading]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -147,18 +161,20 @@ export default function CompassChat() {
   }, [loadContextData]);
 
   const handleImagePick = async (file: File) => {
+    setImageError(null);
     try {
       const compressed = await compressImageFile(file, 768);
       const mimeMatch = compressed.match(/^data:([^;]+);base64,/i);
       setMimeType(mimeMatch?.[1] || file.type || "image/jpeg");
       setSelectedImage(compressed);
-    } catch (err) {
-      console.error("Image compression failed:", err);
+    } catch {
+      setImageError("Could not read that image format. Try JPG, PNG, or WEBP.");
     }
   };
 
   const handleDeleteSession = async (id: string | null) => {
-    if (!id || !currentUser) return;
+    if (!id || !currentUser || deletingSessionRef.current) return;
+    deletingSessionRef.current = true;
     try {
       await deleteChatSessionById(currentUser.uid, id);
       setSessions(prev => prev.filter(s => s.id !== id));
@@ -169,12 +185,17 @@ export default function CompassChat() {
       }
     } catch (err) {
       console.error(err);
+    } finally {
+      deletingSessionRef.current = false;
     }
   };
 
   const handleSend = async (rawText: string) => {
-    if ((!rawText.trim() && !selectedImage) || loading || !currentUser) return;
+    if ((!rawText.trim() && !selectedImage) || loading || sendLockRef.current || !currentUser) return;
+    sendLockRef.current = true;
+    setImageError(null);
 
+    const requestSessionAtStart = currentSessionId;
     const base64 = selectedImage
       ? selectedImage.includes(",")
         ? selectedImage.split(",")[1]
@@ -187,6 +208,14 @@ export default function CompassChat() {
       image: selectedImage || undefined,
     };
 
+    const historySnapshot = messages
+      .filter(m => !m.isLocalError)
+      .slice(-24)
+      .map(m => ({
+        role: m.role,
+        text: m.text || "Attached an image.",
+      }));
+
     setMessages(prev => [...prev, userMsg]);
     setInput("");
     setSelectedImage(null);
@@ -195,15 +224,16 @@ export default function CompassChat() {
     try {
       const title =
         rawText.trim().slice(0, 30) + (rawText.trim().length > 30 ? "..." : "") || "Photo Analysis";
-      const existingSessionTitle = sessions.find(s => s.id === currentSessionId)?.title;
+      const existingSessionTitle = sessions.find(s => s.id === requestSessionAtStart)?.title;
       const sessionRes = await createOrTouchChatSession(
         currentUser.uid,
-        currentSessionId,
+        requestSessionAtStart,
         existingSessionTitle || title
       );
       const targetSessionId = sessionRes.sessionId;
       if (sessionRes.isNew) {
         skipNextSessionLoadRef.current = targetSessionId;
+        activeSessionRef.current = targetSessionId;
         setCurrentSessionId(targetSessionId);
         setSessions(prev => [sessionRes.session, ...prev]);
       }
@@ -214,19 +244,17 @@ export default function CompassChat() {
         image: userMsg.image && userMsg.image.length <= 680_000 ? userMsg.image : null,
       });
 
-      const apiHistory = messages.slice(-24).map(m => ({
-        role: m.role,
-        text: m.text || "Attached an image.",
-      }));
-
       const weightVal = userProfile?.weight ? Number(userProfile.weight) : undefined;
       const result = await sendCompassChat({
         message: rawText.trim() || (base64 ? "Please analyze this attached photo." : ""),
-        history: apiHistory,
+        history: historySnapshot,
         context: contextStr,
         images: base64 ? [{ base64, mimeType }] : [],
         localDate: getLocalDateStr(),
-        currentWeightFallback: weightVal && Number.isFinite(weightVal) ? weightVal : undefined,
+        currentWeightFallback:
+          weightVal && Number.isFinite(weightVal) && weightVal >= 30 && weightVal <= 250
+            ? weightVal
+            : undefined,
         customTargetsFallback: userProfile?.targetOverrides
           ? {
               calories: Number(userProfile.targetOverrides.calories) || undefined,
@@ -242,7 +270,6 @@ export default function CompassChat() {
         text: result.text || "Done!",
         actions: result.actions || [],
       };
-      setMessages(prev => [...prev, modelMsg]);
 
       await appendChatMessage(currentUser.uid, targetSessionId, {
         role: modelMsg.role,
@@ -250,6 +277,10 @@ export default function CompassChat() {
         image: null,
         actions: modelMsg.actions,
       });
+
+      if (activeSessionRef.current === targetSessionId) {
+        setMessages(prev => [...prev, modelMsg]);
+      }
 
       if ((result.touchedStores || []).includes("profile")) {
         await refreshProfile().catch(() => {});
@@ -263,22 +294,15 @@ export default function CompassChat() {
         err?.message && !/request failed with status/i.test(String(err.message))
           ? String(err.message)
           : "Network or server error connecting to Compass AI. Please retry.";
-      setMessages(prev => [...prev, { role: "model", text: errText }]);
+      setMessages(prev => [...prev, { role: "model", text: errText, isLocalError: true }]);
     } finally {
+      sendLockRef.current = false;
       setLoading(false);
     }
   };
 
-  if (isInitializing) {
-    return (
-      <div className="flex items-center justify-center min-h-[80vh]">
-        <Compass className="w-8 h-8 text-emerald-500 animate-spin" />
-      </div>
-    );
-  }
-
   return (
-    <div className="max-w-3xl mx-auto flex flex-col relative animate-in fade-in duration-500">
+    <div className="flex-1 min-h-0 flex flex-col w-full max-w-4xl mx-auto relative">
       <ChatHistoryDrawer
         open={showHistory}
         sessions={sessions}
@@ -297,14 +321,14 @@ export default function CompassChat() {
         onRequestDelete={setSessionToDelete}
       />
 
-      <header className="sticky top-14 lg:top-0 z-30 -mt-3.5 md:-mt-6 py-3 md:pt-5 md:pb-3 mb-5 bg-[#0a0b0e]/95 backdrop-blur-xl border-b border-white/[0.06] -mx-3.5 sm:-mx-4 md:-mx-6 px-3.5 sm:px-4 md:px-6 transition-all">
+      <header className="shrink-0 z-20 py-3 md:pt-5 md:pb-3.5 px-3.5 sm:px-4 md:px-6 bg-[#0a0b0e]/95 backdrop-blur-xl border-b border-white/[0.06]">
         <div className="max-w-3xl mx-auto flex items-center justify-between w-full">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-white text-black flex items-center justify-center shadow-sm shrink-0">
               <Compass className="w-5 h-5 stroke-[2.2]" />
             </div>
-            <div>
-              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-white font-sans">
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl md:text-2xl font-bold tracking-tight text-white font-sans truncate">
                 Compass AI
               </h1>
               <p className="text-white/40 font-medium text-xs flex items-center gap-1.5">
@@ -318,7 +342,7 @@ export default function CompassChat() {
             type="button"
             onClick={() => setShowHistory(true)}
             aria-label="Open chat history"
-            className="w-9 h-9 rounded-full bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-white/60 hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all shadow-sm"
+            className="w-11 h-11 rounded-full bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-white/60 hover:text-white hover:bg-white/[0.08] active:scale-95 transition-all shadow-sm shrink-0"
             title="Chat History"
           >
             <History className="w-4 h-4" />
@@ -326,22 +350,39 @@ export default function CompassChat() {
         </div>
       </header>
 
-      <ChatMessageList
-        messages={messages}
-        loading={loading}
-        userFirstName={userProfile?.name?.split(" ")[0]}
-        suggestions={DEFAULT_SUGGESTIONS}
-        onSuggestionClick={s => handleSend(s)}
-        endRef={endRef}
-      />
+      <div
+        ref={scrollListRef}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-clip overscroll-contain px-3.5 sm:px-4 md:px-6 py-4"
+      >
+        <div className="max-w-3xl mx-auto w-full">
+          {isInitializing ? (
+            <div className="flex items-center justify-center py-20">
+              <div className="w-7 h-7 rounded-full border-2 border-white/20 border-t-white animate-spin" />
+            </div>
+          ) : (
+            <ChatMessageList
+              messages={messages}
+              loading={loading}
+              userFirstName={userProfile?.name?.split(" ")[0]}
+              suggestions={DEFAULT_SUGGESTIONS}
+              onSuggestionClick={s => handleSend(s)}
+              endRef={endRef}
+            />
+          )}
+        </div>
+      </div>
 
       <ChatComposer
         input={input}
         loading={loading}
         selectedImage={selectedImage}
+        imageError={imageError}
         onInputChange={setInput}
         onImageFilePicked={handleImagePick}
-        onClearImage={() => setSelectedImage(null)}
+        onClearImage={() => {
+          setSelectedImage(null);
+          setImageError(null);
+        }}
         onSend={() => handleSend(input)}
       />
 

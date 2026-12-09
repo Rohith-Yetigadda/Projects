@@ -52,11 +52,11 @@ export async function verifyFirebaseBearerToken(req: any): Promise<VerifiedUser>
     req?.headers?.authorization || req?.headers?.Authorization || ""
   ).trim();
 
-  if (!authHeader.startsWith("Bearer ")) {
+  if (!/^Bearer\s+/i.test(authHeader)) {
     throw new AuthError("Missing Authorization Bearer token", 401);
   }
 
-  const idToken = authHeader.slice(7).trim();
+  const idToken = authHeader.replace(/^Bearer\s+/i, "").trim();
   if (!idToken || idToken.length > 8192) {
     throw new AuthError("Malformed Bearer token", 401);
   }
@@ -75,6 +75,8 @@ export async function verifyFirebaseBearerToken(req: any): Promise<VerifiedUser>
       issuer: `https://securetoken.google.com/${configuredProjectId}`,
       audience: configuredProjectId,
       algorithms: ["RS256"],
+      clockTolerance: 15,
+      requiredClaims: ["sub", "exp", "iat"],
     });
 
     const uid = typeof payload.sub === "string" ? payload.sub.trim() : "";
@@ -90,12 +92,23 @@ export async function verifyFirebaseBearerToken(req: any): Promise<VerifiedUser>
     };
   } catch (err: any) {
     if (err instanceof AuthError) throw err;
+    const code = String(err?.code || "");
+    if (code === "ERR_JOSE_GENERIC" || /timeout|network|fetch/i.test(String(err?.message || ""))) {
+      throw new AuthError("Authentication service temporarily unavailable", 503);
+    }
     throw new AuthError("Invalid or expired Firebase ID token", 401);
   }
 }
 
 export function getClientIp(req: any): string {
+  const realIp = req?.headers?.["x-real-ip"];
+  if (typeof realIp === "string" && realIp.trim()) {
+    return realIp.trim();
+  }
   const fwd = req?.headers?.["x-forwarded-for"];
+  if (Array.isArray(fwd) && fwd.length > 0) {
+    return String(fwd[0]).split(",")[0].trim() || "unknown";
+  }
   if (typeof fwd === "string" && fwd.trim()) {
     return fwd.split(",")[0].trim();
   }
